@@ -16,6 +16,7 @@ from .ibc_utils import (
     run_hermes_transfer,
     wait_for_balance_change_async,
 )
+from .test_sanction import GOV, full_sanctioner, propose, require_sanction
 from .utils import (
     ACCOUNTS,
     ADDRESS_PREFIX,
@@ -399,3 +400,27 @@ async def test_ibc_src_callback_malformed_memo(ibc):
             f"[{name}] contract balance changed despite revert: "
             f"{cb_balance} != {cb_balance_bf}"
         )
+
+
+def test_sanction_escrow(ibc, tmp_path):
+    "Only governance can sanction the escrow account of an open channel."
+    mantra = ibc.ibc1
+    cli = mantra.cosmos_cli()
+    require_sanction(cli)
+    escrow = escrow_address("transfer", "channel-0")
+    sanctioners = [
+        full_sanctioner(cli.address("signer1")),
+        {"address": cli.address("signer2"), "role": "SANCTIONER_ROLE_ADD_ONLY"},
+    ]
+    propose(
+        mantra, tmp_path, "UpdateSanctioners", authority=GOV, sanctioners=sanctioners
+    )
+    for name in ["signer1", "signer2"]:
+        rsp = cli.sanction_addresses([escrow], "e2e", from_=name)
+        assert rsp["code"] != 0 and "IBC escrow account" in rsp["raw_log"], rsp
+    assert escrow not in cli.query_blacklist()
+
+    fields = {"signer": GOV, "addresses": [escrow], "reason": "e2e"}
+    propose(mantra, tmp_path, "SanctionAddresses", **fields)
+    assert escrow in cli.query_blacklist()
+    propose(mantra, tmp_path, "UnsanctionAddresses", **fields)

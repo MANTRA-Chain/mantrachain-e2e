@@ -103,7 +103,8 @@ def test_single_msg_exec_per_tx(mantra):
 
 def funded_account(w3):
     acct = Account.create()
-    fund_acc(w3, acct)
+    # enough for its own gas; community's balance is shared by the whole suite
+    fund_acc(w3, acct, fund=10**17)
     return acct
 
 
@@ -211,7 +212,7 @@ def test_allowance_from_blacklisted(mantra, sanction):
     w3 = mantra.w3
     owner = funded_account(w3)
     spender = ACCOUNTS["signer1"]
-    amt = 10**18 // WEI_PER_DENOM
+    amt = 10**16 // WEI_PER_DENOM
     # WOM is the bank-backed precompile of the EVM denom
     approve = {"to": WOM, "data": ERC20.fns.approve(spender.address, 2 * amt).data}
     assert send_transaction(w3, approve, key=owner.key)["status"] == 1
@@ -237,9 +238,9 @@ async def test_contract_funds_blacklisted(mantra, sanction):
     cli = mantra.cosmos_cli()
     weth = deploy(w3, WETH9_ARTIFACT)
     owner = funded_account(w3)
-    deposit = {"to": weth, "data": WETH.fns.deposit().data, "value": 10**18}
+    deposit = {"to": weth, "data": WETH.fns.deposit().data, "value": 10**16}
     assert send_transaction(w3, deposit, key=owner.key)["status"] == 1
-    withdraw = {"to": weth, "data": WETH.fns.withdraw(10**17).data, "gas": 200_000}
+    withdraw = {"to": weth, "data": WETH.fns.withdraw(10**15).data, "gas": 200_000}
     assert send_transaction(w3, withdraw, key=owner.key)["status"] == 1
 
     sanction(weth)
