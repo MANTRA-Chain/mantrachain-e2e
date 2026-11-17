@@ -363,7 +363,7 @@ def test_message_call(mantra, connect_mantra):
     key = KEYS["community"]
     msg = Contract("TestMessageCall", private_key=key)
     msg.deploy(w3)
-    iterations = 13000
+    iterations = 9000  # stays under the EIP-7825 per-tx gas cap of 2**24
     addr = ADDRS["community"]
     tx = msg.contract.functions.test(iterations).build_transaction(
         {
@@ -379,7 +379,7 @@ def test_message_call(mantra, connect_mantra):
     assert elapsed < 10  # should finish in reasonable time
 
     receipt = send_transaction(w3, tx, key=key)
-    assert 22300228 == receipt.cumulativeGasUsed
+    assert 15376274 == receipt.cumulativeGasUsed
     assert receipt.status == 1, "shouldn't fail"
     assert len(receipt.logs) == iterations
 

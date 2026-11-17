@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from decimal import Decimal
 
 import pytest
@@ -26,50 +27,58 @@ def recheck_mantra(request, tmp_path_factory):
     yield from setup_mantra(request, tmp_path_factory, "fee_recheck_overflow", 27600)
 
 
-async def send_max_gas_tx(w3, acct, base_fee, nonce):
-    signed = await sign_transaction(
-        w3,
-        acct,
-        to=acct.address,
-        value=0,
-        gas=MAX_INT64,
-        maxFeePerGas=base_fee,
-        maxPriorityFeePerGas=0,
-        nonce=nonce,
+def sign_send(cli, sender, tx_file, price, **kwargs):
+    "Sign a bank send from `sender` at `price` per gas and write it to `tx_file`."
+    unsigned = cli.transfer(
+        cli.address(sender),
+        cli.address("signer2"),
+        f"1{DEFAULT_DENOM}",
+        gas_prices=f"{price}{DEFAULT_DENOM}",
+        generate_only=True,
+        **kwargs,
     )
-    return await w3.eth.send_raw_transaction(signed.raw_transaction)
+    tx_file.write_text(json.dumps(cli.sign_tx_json(unsigned, cli.address(sender))))
+    return tx_file
 
 
-async def test_feemarket_gaswanted_overflow_no_halt(overflow_mantra):
-    """Two txs whose declared gas sums past MaxInt64 must not halt the chain."""
+def broadcast(cli, tx_file):
+    "Broadcast without waiting for inclusion and return the tx hash."
+    rsp = json.loads(
+        cli.raw("tx", "broadcast", tx_file, node=cli.node_rpc, output="json")
+    )
+    assert rsp["code"] == 0, rsp["raw_log"]
+    return rsp["txhash"]
+
+
+async def test_feemarket_gaswanted_overflow_no_halt(overflow_mantra, tmp_path):
+    """Txs whose declared gas sums past MaxInt64 must not halt the chain.
+
+    Osaka caps an EVM tx at 2**24 gas (EIP-7825), so the gas is declared by
+    Cosmos txs, which have no such cap.
+    """
     w3 = overflow_mantra.async_w3
-    acct = ACCOUNTS["community"]
+    cli = overflow_mantra.cosmos_cli()
 
-    latest = await w3.eth.get_block("latest")
-    base_fee = max(int(latest.get("baseFeePerGas") or 0), 1)
-
-    # fee is reserved up front as gas * maxFeePerGas; the txs execute serially
-    # with refunds, so covering a single one at a time is enough
-    balance = await w3.eth.get_balance(acct.address)
-    assert MAX_INT64 * base_fee <= balance, (MAX_INT64, base_fee, balance)
-
-    # both txs must land in one block to overflow gasWanted; retry if the mempool
-    # splits them across blocks
+    # both txs must land in one block to overflow gasWanted; retry if they are
+    # split across blocks
     for _ in range(5):
-        nonce = await w3.eth.get_transaction_count(acct.address)
-        hashes = [
-            await send_max_gas_tx(w3, acct, base_fee, nonce),
-            await send_max_gas_tx(w3, acct, base_fee, nonce + 1),
+        price = max(math.ceil(Decimal(cli.query_base_fee())), 1)
+        # a Cosmos tx pays gas * price in full, there is no refund
+        balance = cli.balance(cli.address("community"))
+        assert MAX_INT64 * price <= balance, (MAX_INT64, price, balance)
+        tx_files = [
+            sign_send(cli, "community", tmp_path / "max.json", price, gas=MAX_INT64),
+            sign_send(cli, "signer1", tmp_path / "plain.json", price),
         ]
-        receipts = [
-            await asyncio.wait_for(w3.eth.wait_for_transaction_receipt(h), timeout=30)
-            for h in hashes
-        ]
-        assert all(r["status"] == 1 for r in receipts), receipts
-        if receipts[0]["blockNumber"] == receipts[1]["blockNumber"]:
+        hashes = await asyncio.gather(
+            *(asyncio.to_thread(broadcast, cli, tx_file) for tx_file in tx_files)
+        )
+        results = [cli.event_query_tx_for(h) for h in hashes]
+        assert all(r["code"] == 0 for r in results), results
+        if results[0]["height"] == results[1]["height"]:
             break
     else:
-        pytest.fail("could not land both MaxInt64-gas txs in the same block")
+        pytest.fail("could not land both txs in the same block")
 
     # advancing past the overflowing block proves the clamp works — a vulnerable
     # node would have halted in that block's EndBlock

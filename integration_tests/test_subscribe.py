@@ -129,7 +129,7 @@ def test_subscribe_basic(mantra: Mantra):
 
     async def logs_test(c: Client, w3, contract, address):
         sub_id = await c.subscribe("logs", {"address": address})
-        iterations = 10000
+        iterations = 9000  # stays under the EIP-7825 per-tx gas cap of 2**24
         tx = contract.functions.test(iterations).build_transaction()
         raw_transactions = []
         for name, key in KEYS.items():
