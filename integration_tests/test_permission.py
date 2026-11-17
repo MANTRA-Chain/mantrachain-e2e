@@ -37,7 +37,6 @@ async def test_transfers_not_allowed(custom_mantra):
         "fee_collector",
         "feemarket",
         "gov",
-        "interchainaccounts",
         "mint",
         "nft",
         "not_bonded_tokens_pool",

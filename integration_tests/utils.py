@@ -1683,12 +1683,17 @@ IBC2_PORT_PREFIX = b"wasm2"  # wasmkeeper.PortIDPrefixV2
 CONTRACT_KEY_PREFIX = b"\x02"  # wasmtypes.ContractKeyPrefix
 
 
-def store_query(cli, path, data):
-    "Raw ABCI store query; a missing key reads as b''."
-    rsp = requests.get(
+def abci_query(cli, path, data=b""):
+    "Raw CometBFT abci_query response."
+    return requests.get(
         f"{cli.node_rpc_http}/abci_query",
         params={"path": f'"{path}"', "data": "0x" + data.hex()},
     ).json()["result"]["response"]
+
+
+def store_query(cli, path, data):
+    "Raw ABCI store query; a missing key reads as b''."
+    rsp = abci_query(cli, path, data)
     assert not rsp.get("code"), rsp.get("log")
     return base64.b64decode(rsp.get("value") or "")
 

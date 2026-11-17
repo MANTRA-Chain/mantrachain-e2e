@@ -1,6 +1,7 @@
 import pytest
 
 from .ibc_utils import (
+    assert_hermes_transfer,
     assert_ibc_transfer_flow,
     prepare_network,
 )
@@ -52,4 +53,17 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra):
     upgrade("v8.5.0-pre.1")
     upgrade("v8.7.0-pre.1")
     upgrade("v8.8.0")
-    upgrade("v8.9.0")
+    # v8.9.0-pre.3 removes the ICA module and its IBC routes; transfers still relay
+    upgrade("v8.9.0-pre.3")
+    cli1, cli2 = c.ibc1.cosmos_cli(), c.ibc2.cosmos_cli()
+    assert_hermes_transfer(
+        c.hermes,
+        cli2,
+        "signer2",
+        5,
+        cli1,
+        cli1.address("signer1"),
+        denom="atest",
+        prefix="cosmos",
+    )
+    assert_hermes_transfer(c.hermes, cli1, "signer1", 6, cli2, cli2.address("signer2"))

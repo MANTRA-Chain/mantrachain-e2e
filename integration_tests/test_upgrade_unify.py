@@ -24,6 +24,7 @@ from .utils import (
     WASM_GAS,
     AsyncGreeter,
     Greeter,
+    abci_query,
     assert_create_tokenfactory_denom,
     assert_grant_authorizations,
     assert_mint_tokenfactory_denom,
@@ -42,6 +43,7 @@ from .utils import (
     instantiate_contract_pair,
     module_address,
     send_grant_spend_limit,
+    store_query,
     update_consumer_chain,
     update_node_cmd,
     verify_contract_info,
@@ -278,10 +280,12 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     cli = do_upgrade(c, "v8.8.0", cli.block_height() + WAIT_HEIGHT)
     verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
 
-    # v8.9.0 migrates x/sanction to v2
-    cli = do_upgrade(c, "v8.9.0", cli.block_height() + WAIT_HEIGHT)
+    # v8.9.0-pre.3 migrates x/sanction to v2 and removes the ICA module
+    verify_ica_present(cli)
+    cli = do_upgrade(c, "v8.9.0-pre.3", cli.block_height() + WAIT_HEIGHT)
     blacklist = cli.query_blacklist()
-    assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.9.0: {blacklist}"
+    assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.9.0-pre.3: {blacklist}"
+    verify_ica_removed(cli, tmp_path)
 
     # grpc-only historical queries via the frozen node2 archive (backend for node0)
     grpc_node = 2
@@ -416,6 +420,55 @@ def verify_v8_4_vesting_disabled(cli):
         return
     assert rsp.get("code", 0) != 0, f"vesting creation was not circuit-broken: {rsp}"
     assert "tx type not allowed" in rsp.get("raw_log", ""), rsp
+
+
+ICA_STORES = ["icahost", "icacontroller"]
+ICA_MODULE = "interchainaccounts"
+ICA_HOST_PARAMS = "/ibc.applications.interchain_accounts.host.v1.Query/Params"
+
+
+def module_versions(cli):
+    rsp = cli._query("upgrade", "module-versions")
+    return {m["name"] for m in rsp["module_versions"]}
+
+
+def verify_ica_present(cli):
+    assert ICA_MODULE in module_versions(cli)
+    store_query(cli, ICA_HOST_PARAMS, b"")
+    for store in ICA_STORES:
+        store_query(cli, f"/store/{store}/key", b"params")
+
+
+def verify_ica_removed(cli, tmp_path):
+    "The interchain accounts module is gone: stores, version, queries and msgs."
+    assert ICA_MODULE not in module_versions(cli)
+    rsp = abci_query(cli, ICA_HOST_PARAMS)
+    assert rsp["code"] != 0, f"ICA host query still served: {rsp}"
+    for store in ICA_STORES:
+        rsp = abci_query(cli, f"/store/{store}/key", b"params")
+        assert f"no such store: {store}" in rsp["log"], rsp
+
+    # the ICA msg types still decode, but no handler routes them
+    proposal = tmp_path / "ica_proposal.json"
+    msg = {
+        "@type": "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParams",
+        "signer": module_address("gov"),
+        "params": {"host_enabled": False, "allow_messages": ["*"]},
+    }
+    proposal.write_text(
+        json.dumps(
+            {
+                "title": "ica",
+                "summary": "ica",
+                "deposit": f"1{DEFAULT_DENOM}",
+                "messages": [msg],
+            }
+        )
+    )
+    # explicit gas: simulating would fail before the tx is sent
+    rsp = cli.submit_gov_proposal(proposal, from_="community", gas=300_000)
+    assert rsp["code"] != 0, f"ICA proposal was accepted: {rsp}"
+    assert "proposal message not recognized by router" in rsp["raw_log"], rsp
 
 
 def verify_removed_modules(cli):
