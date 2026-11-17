@@ -16,7 +16,7 @@ dependencies = [
     "pytest-asyncio>=1.0.0",
     "eth-contract @ git+https://github.com/yihuang/eth-contract.git@main",
     "py-ecc>=8.0.0",
-    "pyrevm @ git+https://github.com/yihuang/pyrevm.git@master",
+    "pyrevm @ git+https://github.com/mmsqe/pyrevm.git@master",
     "backoff>=2.2.1",
     "ujson>=5.12.0",
     "py-solc-x>=2.0.5",

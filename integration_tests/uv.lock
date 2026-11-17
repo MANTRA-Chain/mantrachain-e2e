@@ -1111,7 +1111,7 @@ requires-dist = [
     { name = "flaky", specifier = ">=3.8.1" },
     { name = "py-ecc", specifier = ">=8.0.0" },
     { name = "py-solc-x", specifier = ">=2.0.5" },
-    { name = "pyrevm", git = "https://github.com/yihuang/pyrevm.git?rev=master" },
+    { name = "pyrevm", git = "https://github.com/mmsqe/pyrevm.git?rev=master" },
     { name = "pystarport", git = "https://github.com/MANTRA-Chain/pystarport.git?rev=main" },
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-asyncio", specifier = ">=1.0.0" },
@@ -1687,13 +1687,13 @@ wheels = [
 
 [[package]]
 name = "pyrevm"
-version = "0.3.6"
-source = { git = "https://github.com/yihuang/pyrevm.git?rev=master#ef0903ad7ca3d01e675105b63302d07cd03ea4b1" }
+version = "0.3.7"
+source = { git = "https://github.com/mmsqe/pyrevm.git?rev=master#5896f929d03721a8f577a3463839346dc4dfc406" }
 
 [[package]]
 name = "pystarport"
 version = "0.2.5"
-source = { git = "https://github.com/MANTRA-Chain/pystarport.git?rev=main#64b922d622fd8a6215c1069737f564fac8207973" }
+source = { git = "https://github.com/MANTRA-Chain/pystarport.git?rev=main#cab06d2b0344926715333a2a21a9a52f2f474569" }
 dependencies = [
     { name = "bech32" },
     { name = "docker" },
