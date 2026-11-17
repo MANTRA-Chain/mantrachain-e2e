@@ -103,3 +103,67 @@ async def test_gov_proposal(mantra):
     )
     assert res.status == 1
     assert res.logs[0].topics[0] == PRECOMPILE.events.CancelProposal.topic
+
+
+async def test_gov_tally_tx_keeps_votes(mantra):
+    """getTallyResult must not erase votes (GHSA-jm8v-28c7-5pf6, evm v0.6.6-rc11).
+
+    The SDK gov keeper's Tally deletes a proposal's votes as it counts them.
+    Unpatched, calling the gov precompile's getTallyResult from a state-committing
+    EVM tx committed that deletion, so one tx could wipe the votes of a live
+    proposal; the fix runs the tally against a snapshot that is reverted.
+    """
+    w3 = mantra.async_w3
+    proposer = ACCOUNTS["community"]
+    voter = ACCOUNTS["signer1"]
+    attacker = ACCOUNTS["signer2"]
+    deposit = [(DEFAULT_DENOM, WEI_PER_DENOM)]
+    proposal = {
+        "title": "tally regression",
+        "summary": "tally regression",
+        "deposit": f"1{DEFAULT_DENOM}",
+        "messages": [
+            {
+                "@type": "/cosmos.bank.v1beta1.MsgSetSendEnabled",
+                "authority": module_address("gov"),
+                "send_enabled": [{"denom": DEFAULT_DENOM, "enabled": True}],
+            }
+        ],
+    }
+
+    res = await PRECOMPILE.fns.submitProposal(
+        proposer.address, json.dumps(proposal).encode(), deposit
+    ).transact(w3, proposer, to=GOV, gas=gas)
+    assert res.status == 1
+    pid = int.from_bytes(res.logs[0].data, "big")
+
+    # a second deposit reaches the min deposit and opens the voting period
+    await PRECOMPILE.fns.deposit(voter.address, pid, deposit).transact(
+        w3, voter, to=GOV, gas=gas
+    )
+    await PRECOMPILE.fns.voteWeighted(voter.address, pid, [(1, "1.0")], "").transact(
+        w3, voter, to=GOV, gas=gas
+    )
+    prop = ProposalData.from_tuple(
+        await PRECOMPILE.fns.getProposal(pid).call(w3, to=GOV)
+    )
+    # the tally only deletes votes while the proposal is open (2 = voting period)
+    assert prop.status == 2, f"not in voting period: {prop.status}"
+
+    # the exploit: run the read-only tally from a state-committing tx
+    res = await PRECOMPILE.fns.getTallyResult(pid).transact(
+        w3, attacker, to=GOV, gas=gas
+    )
+    assert res.status == 1
+
+    try:
+        vote = await PRECOMPILE.fns.getVote(pid, voter.address).call(w3, to=GOV)
+    except Exception as e:  # unpatched: the vote is gone, so the query reverts
+        raise AssertionError(f"getTallyResult tx erased the vote: {e}") from e
+    assert (
+        vote[0] == pid and vote[1].lower() == voter.address.lower()
+    ), f"getTallyResult tx erased the vote: {vote}"
+
+    await PRECOMPILE.fns.cancelProposal(proposer.address, pid).transact(
+        w3, proposer, to=GOV, gas=gas
+    )

@@ -60,30 +60,25 @@ NO_STATE_OVERRIDES = pytest.mark.skip(
 NO_BLOCK_OVERRIDES = pytest.mark.skip(
     reason="mantra's debug_traceCall ignores blockOverrides"
 )
-# geth's built-in JS tracers, and two custom ones.
+# geth's registered (named) JS tracers.
 JS_TRACERS = [
     "bigramTracer",
     "evmdisTracer",
     "opcountTracer",
     "trigramTracer",
     "unigramTracer",
-    """{
-        data: [],
-        fault: function(log) {},
-        step: function(log) {
-            if (log.op.toString() == "POP") this.data.push(log.stack.peek(0));
-        },
-        result: function() { return this.data; }
-    }""",
-    """{
-        retVal: [],
-        step: function(log, db) {
-            this.retVal.push(log.getPC() + ":" + log.op.toString());
-        },
-        fault: function(log, db) { this.retVal.push("FAULT: " + JSON.stringify(log)); },
-        result: function(ctx, db) { return this.retVal; }
-    }""",
 ]
+
+# Caller-supplied JS tracer source, refused by default since GHSA-2999-w3cc-ccf6
+# unless the node opts in with json-rpc.enable-custom-js-tracers.
+CUSTOM_JS_TRACER = """{
+    data: [],
+    fault: function(log) {},
+    step: function(log) {
+        if (log.op.toString() == "POP") this.data.push(log.stack.peek(0));
+    },
+    result: function() { return this.data; }
+}"""
 
 
 @pytest.fixture
@@ -534,7 +529,7 @@ class TestJsTracer:
     """geth's JS tracers, on mantra and on geth."""
 
     async def test_a_call_traces_as_on_geth(self, on_both, sender):
-        """Each JS tracer gives geth's result for a Greeter call."""
+        """Each registered JS tracer gives geth's result for a Greeter call."""
 
         async def trace(w3):
             greeter = await build_and_deploy_contract_async(
@@ -547,3 +542,20 @@ class TestJsTracer:
             )
 
         await on_both(trace)
+
+    async def test_custom_js_source_rejected_by_default(self, w3):
+        """GHSA-2999-w3cc-ccf6: custom JS tracer source is refused by default;
+        a registered tracer name still works."""
+        call = {"from": ADDRS["community"], "to": ADDRS["signer1"], "value": hex(1)}
+
+        async def trace(tracer):
+            return await w3.provider.make_request(
+                "debug_traceCall", [call, "latest", {"tracer": tracer}]
+            )
+
+        rejected = await trace(CUSTOM_JS_TRACER)
+        assert (
+            "custom JavaScript tracer code is not allowed"
+            in rejected["error"]["message"]
+        ), rejected
+        assert "result" in await trace(JS_TRACERS[0]), "named tracer must still work"

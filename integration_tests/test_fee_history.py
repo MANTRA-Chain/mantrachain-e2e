@@ -108,7 +108,14 @@ def test_percentiles(custom_mantra):
     w3: Web3 = custom_mantra.w3
     call = w3.provider.make_request
     method = "eth_feeHistory"
-    percentiles = [[-1], [101], [2, 1]]
+    # GHSA-gmmv-9r53-wg5g also rejects duplicates and caps the count at 100
+    percentiles = [
+        [-1],  # below range
+        [101],  # above range
+        [2, 1],  # decreasing
+        [50, 50],  # duplicate
+        list(range(101)),  # over the count limit
+    ]
     size = 4
     msg = "invalid reward percentile"
     with ThreadPoolExecutor(len(percentiles)) as exec:

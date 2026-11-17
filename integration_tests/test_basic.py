@@ -459,6 +459,30 @@ def test_batch_tx(mantra, connect_mantra, tmp_path):
     assert f"got {len(tx_hashes)}" in rsp["raw_log"]
 
 
+def test_dispatched_ethereum_tx_refused(mantra):
+    """An eth tx wrapped in an authz MsgExec is refused at the ante.
+
+    This is the authz path of GHSA-rr88-2jvc-fqwm. The authz limiter blocked it
+    before the fix too, so the fix's x/vm msg-server check is not reached here.
+    """
+    cli = mantra.cosmos_cli()
+    grantee = cli.address("signer2")
+    eth_tx, _ = build_batch_tx(mantra.w3, cli, [{"to": ADDRS["signer1"], "value": 1}])
+    tx = cli.transfer(
+        cli.address("community"), grantee, f"1{DEFAULT_DENOM}", generate_only=True
+    )
+    tx["body"]["messages"] = [
+        {
+            "@type": "/cosmos.authz.v1beta1.MsgExec",
+            "grantee": grantee,
+            "msgs": eth_tx["body"]["messages"],
+        }
+    ]
+    rsp = cli.broadcast_tx_json(cli.sign_tx_json(tx, "signer2"))
+    msg = "found disabled msg type: /cosmos.evm.vm.v1.MsgEthereumTx"
+    assert msg in rsp["raw_log"], rsp
+
+
 @pytest.mark.connect
 def test_connect_refund_unused_gas_when_contract_tx_reverted(connect_mantra):
     test_refund_unused_gas_when_contract_tx_reverted(None, connect_mantra)
