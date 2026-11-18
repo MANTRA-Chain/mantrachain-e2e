@@ -9,7 +9,9 @@ from .utils import (
     DEFAULT_DENOM,
     WEI_PER_DENOM,
     build_contract,
+    eth_to_bech32,
     module_address,
+    send_transaction_async,
 )
 
 
@@ -43,24 +45,31 @@ gas = 400_000
 pytestmark = pytest.mark.asyncio
 
 
+def proposal_blob(title, summary, *messages):
+    """Encode a proposal for submitProposal.
+
+    Since evm v0.6.6-rc12 each message must be the codec's own JSON for it:
+    compact, with every field present and in proto declaration order.
+    """
+    proposal = {"title": title, "summary": summary, "messages": list(messages)}
+    return json.dumps(proposal, separators=(",", ":")).encode()
+
+
+SET_SEND_ENABLED = {
+    "@type": "/cosmos.bank.v1beta1.MsgSetSendEnabled",
+    "authority": module_address("gov"),
+    "send_enabled": [{"denom": DEFAULT_DENOM, "enabled": True}],
+    "use_default_for": [],
+}
+
+
 async def test_gov_proposal(mantra):
     w3 = mantra.async_w3
     acct = ACCOUNTS["community"]
     voter = ACCOUNTS["signer1"]
-    msg = {
-        "@type": "/cosmos.bank.v1beta1.MsgSetSendEnabled",
-        "authority": module_address("gov"),
-        "send_enabled": [{"denom": DEFAULT_DENOM, "enabled": True}],
-    }
-    proposal = {
-        "title": "test",
-        "summary": "test",
-        "deposit": f"1{DEFAULT_DENOM}",
-        "messages": [msg],
-    }
     deposit = [(DEFAULT_DENOM, WEI_PER_DENOM)]
     res = await PRECOMPILE.fns.submitProposal(
-        acct.address, json.dumps(proposal).encode(), deposit
+        acct.address, proposal_blob("test", "test", SET_SEND_ENABLED), deposit
     ).transact(w3, acct, to=GOV, gas=gas)
     assert res.status == 1
     pid = int.from_bytes(res.logs[0].data, "big")
@@ -81,7 +90,7 @@ async def test_gov_proposal(mantra):
     prop = ProposalData.from_tuple(
         await PRECOMPILE.fns.getProposal(pid).call(w3, to=GOV)
     )
-    assert prop.id == pid and prop.title == proposal["title"]
+    assert prop.id == pid and prop.title == "test"
 
     vote = await PRECOMPILE.fns.getVote(pid, voter.address).call(w3, to=GOV)
     assert vote[0] == pid and vote[1].lower() == voter.address.lower()
@@ -118,22 +127,11 @@ async def test_gov_tally_tx_keeps_votes(mantra):
     voter = ACCOUNTS["signer1"]
     attacker = ACCOUNTS["signer2"]
     deposit = [(DEFAULT_DENOM, WEI_PER_DENOM)]
-    proposal = {
-        "title": "tally regression",
-        "summary": "tally regression",
-        "deposit": f"1{DEFAULT_DENOM}",
-        "messages": [
-            {
-                "@type": "/cosmos.bank.v1beta1.MsgSetSendEnabled",
-                "authority": module_address("gov"),
-                "send_enabled": [{"denom": DEFAULT_DENOM, "enabled": True}],
-            }
-        ],
-    }
+    blob = proposal_blob("tally regression", "tally regression", SET_SEND_ENABLED)
 
-    res = await PRECOMPILE.fns.submitProposal(
-        proposer.address, json.dumps(proposal).encode(), deposit
-    ).transact(w3, proposer, to=GOV, gas=gas)
+    res = await PRECOMPILE.fns.submitProposal(proposer.address, blob, deposit).transact(
+        w3, proposer, to=GOV, gas=gas
+    )
     assert res.status == 1
     pid = int.from_bytes(res.logs[0].data, "big")
 
@@ -167,3 +165,68 @@ async def test_gov_tally_tx_keeps_votes(mantra):
     await PRECOMPILE.fns.cancelProposal(proposer.address, pid).transact(
         w3, proposer, to=GOV, gas=gas
     )
+
+
+async def test_gov_rejects_ambiguous_oneof(mantra):
+    """A message setting two members of a oneof is refused (GHSA-r4w8-cwq3-38v3).
+
+    jsonpb keeps one of them at random, so validators could decode the same
+    proposal into different messages and fork. Fixed in evm v0.6.6-rc12.
+    """
+    w3 = mantra.async_w3
+    acct = ACCOUNTS["community"]
+    val = mantra.cosmos_cli().validators()[0]["operator_address"]
+    deposit = [(DEFAULT_DENOM, WEI_PER_DENOM)]
+
+    def stake_grant(*lists):
+        "lists are members of the StakeAuthorization validators oneof"
+        return {
+            "@type": "/cosmos.authz.v1beta1.MsgGrant",
+            "granter": module_address("gov"),
+            "grantee": eth_to_bech32(acct.address),
+            "grant": {
+                "authorization": {
+                    "@type": "/cosmos.staking.v1beta1.StakeAuthorization",
+                    "max_tokens": None,
+                    **{name: {"address": [val]} for name in lists},
+                    "authorization_type": "AUTHORIZATION_TYPE_DELEGATE",
+                },
+                "expiration": "2030-01-01T00:00:00Z",
+            },
+        }
+
+    async def submit(msg):
+        blob = proposal_blob("grant", "grant", msg)
+        fn = PRECOMPILE.fns.submitProposal(acct.address, blob, deposit)
+        return await fn.call(w3, to=GOV, **{"from": acct.address})
+
+    assert await submit(stake_grant("allow_list")) > 0
+    with pytest.raises(Exception, match="invalid proposal message"):
+        await submit(stake_grant("allow_list", "deny_list"))
+
+
+async def test_gov_failed_submit_charges_gas(mantra):
+    """A failed precompile call pays for its work (GHSA-qcm4-6mc8-8gwc).
+
+    Unpatched, a stateful precompile refunded all the gas of a native action
+    that failed, so the chain could be made to work for free. Here
+    submitProposal stores a 9 KB proposal, then fails on a deposit the proposer
+    cannot pay. Fixed in evm v0.6.6-rc13.
+    """
+    w3 = mantra.async_w3
+    proposer = ACCOUNTS["signer2"]
+    blob = proposal_blob("gas", "x" * 9000, SET_SEND_ENABLED)
+    deposit = [(DEFAULT_DENOM, 10**30)]
+
+    async def gas_used(claimed_proposer):
+        fn = PRECOMPILE.fns.submitProposal(claimed_proposer, blob, deposit)
+        res = await send_transaction_async(
+            w3, proposer, check=False, to=GOV, data=fn.data, gas=3_000_000
+        )
+        assert res.status == 0, "submitProposal should fail"
+        return res.gasUsed
+
+    # claiming another proposer fails before anything is stored
+    baseline = await gas_used(ACCOUNTS["signer1"].address)
+    store_cost = await gas_used(proposer.address) - baseline
+    assert store_cost > 500_000, f"storing the proposal cost {store_cost} gas"

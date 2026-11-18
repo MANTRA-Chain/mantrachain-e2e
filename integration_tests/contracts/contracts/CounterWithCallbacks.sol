@@ -52,6 +52,7 @@ contract CounterWithCallbacks is ICallbacks {
     bool public nestedAckForwardAttempted;
     bool public nestedAckForwardSucceeded;
     uint64 public nestedAckForwardSequence;
+    bool public burnGasOnAck;
 
     /**
      * @dev Increment the counter and deposit ERC20 tokens
@@ -104,6 +105,11 @@ contract CounterWithCallbacks is ICallbacks {
         bytes memory data,
         bytes memory acknowledgement
     ) external override {
+        if (burnGasOnAck) {
+            // fail after using all of the callback's gas
+            while (true) {}
+        }
+
         // Emit event when packet is acknowledged
         emit PacketAcknowledged(channelId, portId, sequence, data, acknowledgement);
 
@@ -181,6 +187,10 @@ contract CounterWithCallbacks is ICallbacks {
 
     function disableNestedAckForward() external {
         nestedAckForwardEnabled = false;
+    }
+
+    function setBurnGasOnAck(bool enabled) external {
+        burnGasOnAck = enabled;
     }
 
     function ibcTransfer(

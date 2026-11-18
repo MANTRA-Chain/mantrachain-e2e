@@ -4,6 +4,7 @@ import pytest
 from eth_contract.contract import Contract
 from eth_contract.erc20 import ERC20
 from pystarport.utils import wait_for_fn, wait_for_fn_async
+from web3.logs import DISCARD
 
 from .ibc_utils import (
     assert_hermes_transfer,
@@ -348,6 +349,54 @@ async def test_ibc_src_ack_callback(ibc):
 
     ack_counter = await wait_for_fn_async("ack callback", check_ack)
     assert ack_counter >= 1
+
+
+async def test_ibc_src_ack_callback_out_of_gas(ibc):
+    """A failed callback is charged its gas (GHSA-g4j8-fp3x-266f).
+
+    IBC-Go detects a callback that the relayer starved of gas through the
+    callback gas meter. Unpatched, x/ibc/callbacks dropped the gas of a failed
+    EVM call, so a callback that ran out of gas looked like one that barely ran
+    and was never retried. Fixed in evm v0.6.6-rc15.
+    """
+    w3 = ibc.ibc2.async_w3
+    cli = ibc.ibc2.cosmos_cli()
+    signer2 = ADDRS["signer2"]
+
+    # earlier tests in this module may have set up WETH already
+    if not await w3.eth.get_code(WETH_ADDRESS):
+        await assert_create_erc20_denom(w3, signer2)
+    res = cli.register_erc20(WETH_ADDRESS, _from="community", gas=400_000)
+    assert res["code"] == 0 or "already registered" in res["raw_log"], res
+
+    erc20_denom = f"erc20:{WETH_ADDRESS}"
+    send_amt = 10
+    cb, src_cb_memo = await prepare_src_callback(w3, "signer2", send_amt)
+    callback_gas = int(json.loads(src_cb_memo)["src_callback"]["gas_limit"])
+    tx = await cb.functions.setBurnGasOnAck(True).build_transaction(
+        {"from": signer2, "gas": 100_000}
+    )
+    await send_transaction_async(w3, ACCOUNTS["signer2"], **tx)
+
+    tx = await build_ics20_tx(
+        cb.functions.ibcTransfer,
+        sender=signer2,
+        denom=erc20_denom,
+        amt=send_amt,
+        receiver=eth_to_bech32(ADDRS["signer1"]),
+        memo=src_cb_memo,
+    )
+    receipt = await send_transaction_async(w3, ACCOUNTS["signer2"], **tx)
+    logs = cb.events.IBCTransferSent().process_receipt(receipt, errors=DISCARD)
+    seq = logs[0]["args"]["sequence"]
+
+    query = (
+        "acknowledge_packet.packet_src_channel='channel-0' AND "
+        f"acknowledge_packet.packet_sequence='{seq}'"
+    )
+    txs = wait_for_fn("ack relayed", lambda: cli.tx_search_rpc(query))
+    gas_used = int(txs[0]["tx_result"]["gas_used"])
+    assert gas_used > callback_gas, f"the ack tx used only {gas_used} gas"
 
 
 async def test_ibc_src_callback_malformed_memo(ibc):

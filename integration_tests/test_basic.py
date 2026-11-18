@@ -22,6 +22,7 @@ from .utils import (
     assert_erc20_transfer_log,
     assert_transfer,
     bech32_to_eth,
+    build_and_deploy_contract_async,
     build_batch_tx,
     build_contract,
     create_periodic_vesting_acct,
@@ -31,6 +32,7 @@ from .utils import (
     send_transaction_async,
     transfer_via_cosmos,
     w3_wait_for_new_blocks_async,
+    wait_for_new_blocks,
     wait_for_promoted_tx,
     wait_for_unconfirmed_txs,
 )
@@ -481,6 +483,37 @@ def test_dispatched_ethereum_tx_refused(mantra):
     rsp = cli.broadcast_tx_json(cli.sign_tx_json(tx, "signer2"))
     msg = "found disabled msg type: /cosmos.evm.vm.v1.MsgEthereumTx"
     assert msg in rsp["raw_log"], rsp
+
+
+async def test_evm_cannot_squat_module_address(mantra):
+    """No EVM tx creates an account at a module address (GHSA-m8j9-7x4m-73vw).
+
+    x/auth creates a module account the first time its module asks for it, so
+    feemarket, which holds no funds, has none yet. Unpatched, a selfdestruct
+    naming that address as beneficiary stored a BaseAccount there, and the
+    module's first GetModuleAccount would then panic. Fixed in evm v0.6.6-rc14.
+    """
+    cli = mantra.cosmos_cli()
+    addr = module_address("feemarket")
+
+    def account():
+        try:
+            return cli.account(addr)["account"]
+        except AssertionError as e:
+            if "not found" not in str(e):
+                raise
+            return None
+
+    assert account() is None, "the feemarket module account already exists"
+    contract = await build_and_deploy_contract_async(mantra.async_w3, "SelfdestructTo")
+    # it sends a 0 balance, which the blocked address check lets through
+    data = contract.encode_abi("destroy", [bech32_to_eth(addr)])
+    tx = {"to": contract.address, "data": data, "gas": 100_000}
+    # patched, the tx fails as x/vm commits its state, so it gets no receipt
+    send_transaction(mantra.w3, tx, check=False)
+    wait_for_new_blocks(cli, 3)
+    created = account()
+    assert created is None, f"an EVM tx created {created} at the feemarket address"
 
 
 @pytest.mark.connect
