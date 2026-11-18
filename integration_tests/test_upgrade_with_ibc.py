@@ -53,8 +53,8 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra):
     upgrade("v8.5.0-pre.1")
     upgrade("v8.7.0-pre.1")
     upgrade("v8.8.0")
-    # v8.9.0-pre.3 removes the ICA module and its IBC routes; transfers still relay
-    upgrade("v8.9.0-pre.3")
+    # v8.10.0-pre.1 removes the ICA module and its IBC routes; transfers still relay
+    upgrade("v8.10.0-pre.1")
     cli1, cli2 = c.ibc1.cosmos_cli(), c.ibc2.cosmos_cli()
     assert_hermes_transfer(
         c.hermes,

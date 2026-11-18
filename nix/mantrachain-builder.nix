@@ -38,6 +38,11 @@ let
       linux-x86_64 = "sha256-simchdSfrM89y7hJhPMPVeiHARHfmMEPAX+GIE0AdHA=";
       linux-aarch64 = "sha256-xzoNXTQONRiOE4WE3dZmKhYJAq3vGwiyCeONFrQ6TCg=";
     };
+    "v3.0.10" = {
+      darwin = "sha256-oLxN2eQb6C3rGFF5FMukfqywFwHDtzPPn5Jq2KiQSlo=";
+      linux-x86_64 = "sha256-a2GlXcI86dBF+vDh42w7jXjEXpV76ca+lOtRyfGKRAY=";
+      linux-aarch64 = "sha256-xYAkDEyBhiaHvT4oci0EZRHXTDxzVE0d8ohvaxPolpA=";
+    };
   }.${wasmvmVersion};
 
   # Download wasmvm libraries as fixed-output derivations
