@@ -399,6 +399,41 @@ async def test_ibc_src_ack_callback_out_of_gas(ibc):
     assert gas_used > callback_gas, f"the ack tx used only {gas_used} gas"
 
 
+async def test_ibc_refund_keeps_coins_when_reconversion_fails(ibc):
+    """A refund whose conversion back to ERC20 fails still reaches the sender.
+
+    On an error ack or a timeout, x/erc20 converts the refunded coins of a
+    native ERC20 back to the token. Unpatched, a failed conversion used up all
+    its gas, so here the ack could not be relayed at all; given the gas, it kept
+    the coins it had escrowed. Fixed in evm v0.6.6-rc19 (GHSA-98f2-79f2-3p5p).
+    """
+    w3 = ibc.ibc1.async_w3
+    cli = ibc.ibc1.cosmos_cli()
+    signer1 = eth_to_bech32(ADDRS["signer1"])
+    token = await build_and_deploy_contract_async(
+        w3, "FreezableToken", key=KEYS["signer1"]
+    )
+    res = cli.register_erc20(token.address, _from="community", gas=400_000)
+    assert res["code"] == 0, res["raw_log"]
+    denom, amt = f"erc20:{token.address}", 1000
+    res = cli.convert_erc20(token.address, amt, _from="signer1", gas=400_000)
+    assert res["code"] == 0, res["raw_log"]
+    # the token now rejects the transfer that converts the refund back
+    tx = await token.functions.setFrozen(True).build_transaction(
+        {"from": ADDRS["signer1"], "gas": 100_000}
+    )
+    await send_transaction_async(w3, ACCOUNTS["signer1"], **tx)
+
+    escrow = escrow_address("transfer", "channel-0")
+    escrowed = cli.balance(escrow, denom)
+    balance = cli.balance(signer1, denom)
+    # the counterparty acknowledges a transfer to an invalid receiver with an error
+    res = cli.ibc_transfer("invalid", f"{amt}{denom}", "channel-0", _from="signer1")
+    assert res["code"] == 0, res["raw_log"]
+    wait_for_fn("refund relayed", lambda: cli.balance(escrow, denom) == escrowed)
+    assert cli.balance(signer1, denom) == balance, "the sender lost the refund"
+
+
 async def test_ibc_src_callback_malformed_memo(ibc):
     """Malformed src_callback memos must fail at SendPacket time (EVM tx reverts)."""
     w3 = ibc.ibc2.async_w3

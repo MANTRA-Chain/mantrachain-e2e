@@ -12,7 +12,7 @@ from eth_abi import decode, encode
 from eth_utils import to_hex
 from web3.exceptions import ContractLogicError
 
-from .utils import ADDRESS_PREFIX, ADDRS, eth_to_bech32
+from .utils import ADDRESS_PREFIX, ADDRS, eth_to_bech32, intrinsic_gas
 
 pytestmark = pytest.mark.asyncio
 
@@ -62,6 +62,15 @@ async def test_p256_wrong_components(mantra):
     )
     result = await w3.eth.call({"to": PRECOMPILE_P256, "data": to_hex(invalid_input)})
     assert result == b""
+
+
+async def test_p256_charges_eip7951_gas(mantra):
+    "Osaka prices P256VERIFY at 6900 gas, not RIP-7212's 3450 (evm v0.6.6-rc18)."
+    w3 = mantra.async_w3
+    data = p256_input(b"hello world")
+    tx = {"to": PRECOMPILE_P256, "data": to_hex(data)}
+    assert int.from_bytes(await w3.eth.call(tx), "big") == 1
+    assert await w3.eth.estimate_gas(tx) == intrinsic_gas(data) + 6900
 
 
 async def test_bech32_roundtrip(mantra):

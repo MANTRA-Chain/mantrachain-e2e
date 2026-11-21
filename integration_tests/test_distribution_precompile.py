@@ -8,20 +8,25 @@ from .utils import (
     ACCOUNTS,
     DEFAULT_DENOM,
     WEI_PER_DENOM,
+    WEI_PER_ETH,
     bech32_to_eth,
     build_contract,
+    derive_random_account,
     eth_call_ignoring_overrides,
     eth_to_bech32,
     find_fee,
     find_log_event_attrs,
+    fund_acc,
     w3_wait_for_new_blocks_async,
 )
 
 pytestmark = pytest.mark.asyncio
 
 PRECOMPILE = Contract(build_contract("DistributionI")["abi"])
+STAKING_PRECOMPILE = Contract(build_contract("StakingI")["abi"])
 
 DISTRIBUTION = "0x0000000000000000000000000000000000000801"
+STAKING = "0x0000000000000000000000000000000000000800"
 
 gas = 400_000
 
@@ -128,6 +133,45 @@ async def test_withdraw_rewards(mantra, connect_mantra, tmp_path):
     ]
     assert int(balances[1] - balances[0]) > 0
     # assert int(stake * (end - start)) == int(balances[1] - balances[0])
+
+
+async def test_rewards_to_long_address_skip_its_suffix(mantra):
+    """
+    A precompile call that paid rewards to a withdraw address longer than 20
+    bytes also credited them to the 20-byte account it ends with, so they were
+    minted twice. Fixed in evm v0.6.6-rc17.
+    """
+    cli = mantra.cosmos_cli()
+    w3 = mantra.async_w3
+    acct = derive_random_account()
+    # community funds many tests, so take little
+    fund_acc(mantra.w3, acct, fund=WEI_PER_ETH)
+    val = cli.address("validator", "val")
+    res = await STAKING_PRECOMPILE.fns.delegate(
+        acct.address, val, WEI_PER_ETH // 2
+    ).transact(w3, acct, to=STAKING, gas=gas)
+    assert res.status == 1
+    # 32 bytes that end with the delegator's address
+    withdrawer = eth_to_bech32(b"\x01" * 12 + bytes.fromhex(acct.address[2:]))
+    res = await PRECOMPILE.fns.setWithdrawAddress(acct.address, withdrawer).transact(
+        w3, acct, to=DISTRIBUTION, gas=gas
+    )
+    assert res.status == 1
+    await w3_wait_for_new_blocks_async(w3, 3)
+
+    withdrawer_bf = cli.balance(withdrawer)
+    res = await PRECOMPILE.fns.withdrawDelegatorRewards(acct.address, val).transact(
+        w3, acct, to=DISTRIBUTION, gas=gas
+    )
+    assert res.status == 1
+    rewards = cli.balance(withdrawer) - withdrawer_bf
+    assert rewards > 0
+    height = res.blockNumber
+    spent = await w3.eth.get_balance(acct.address, height - 1) - (
+        await w3.eth.get_balance(acct.address, height)
+    )
+    fee = res.gasUsed * res.effectiveGasPrice
+    assert spent == fee, f"the delegator was also credited {fee - spent} of {rewards}"
 
 
 @pytest.mark.connect

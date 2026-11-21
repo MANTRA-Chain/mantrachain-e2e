@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import time
 
@@ -14,6 +15,7 @@ from .utils import (
     ACCOUNTS,
     ADDRS,
     DEFAULT_DENOM,
+    EVM_CHAIN_ID,
     KEYS,
     WEI_PER_DENOM,
     AsyncGreeter,
@@ -28,6 +30,8 @@ from .utils import (
     create_periodic_vesting_acct,
     do_multisig,
     module_address,
+    proto_field,
+    proto_iter,
     send_transaction,
     send_transaction_async,
     transfer_via_cosmos,
@@ -514,6 +518,48 @@ async def test_evm_cannot_squat_module_address(mantra):
     wait_for_new_blocks(cli, 3)
     created = account()
     assert created is None, f"an EVM tx created {created} at the feemarket address"
+
+
+def test_evm_rejects_padded_tx_envelope(mantra, tmp_path):
+    """
+    The Ethereum signature does not cover the Cosmos tx that carries it, so
+    anyone could pad that tx with unsigned bytes and fill blocks for 21000 gas.
+    Fixed in evm v0.6.6-rc16, which only accepts the envelope that the signed
+    message determines.
+    """
+    cli = mantra.cosmos_cli()
+    w3 = mantra.w3
+    sender = ACCOUNTS["signer1"]
+    signed = sender.sign_transaction(
+        {
+            "to": ADDRS["signer2"],
+            "value": 1,
+            "gas": 21_000,
+            "gasPrice": w3.eth.gas_price,
+            "nonce": w3.eth.get_transaction_count(sender.address),
+            "chainId": w3.eth.chain_id,
+        }
+    )
+    raw_tx = f"0x{signed.raw_transaction.hex()}"
+    envelope = tmp_path / "evm_tx.json"
+    envelope.write_text(json.dumps(cli.build_evm_tx(raw_tx, chain_id=EVM_CHAIN_ID)))
+    canonical = base64.b64decode(cli.encode_signed_tx(envelope))
+    body, auth_info = dict(proto_iter(canonical)).values()
+    # 100 KB under TxBody field 1024, which the tx decoder skips as non-critical
+    padding = proto_field(1024, bytes(100_000))
+    padded = proto_field(1, body + padding) + proto_field(2, auth_info)
+
+    def broadcast(tx_bytes):
+        params = {"tx": base64.b64encode(tx_bytes).decode()}
+        req = {"jsonrpc": "2.0", "id": 1, "method": "broadcast_tx_sync"}
+        return requests.post(cli.node_rpc_http, json=req | {"params": params}).json()
+
+    rsp = broadcast(padded)
+    assert "not canonically encoded" in rsp["result"]["log"], rsp
+    # the same signed tx in its canonical envelope goes through
+    rsp = broadcast(canonical)
+    assert rsp["result"]["code"] == 0, rsp
+    assert w3.eth.wait_for_transaction_receipt(signed.hash).status == 1
 
 
 @pytest.mark.connect

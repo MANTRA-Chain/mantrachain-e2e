@@ -8,6 +8,8 @@ from hexbytes import HexBytes
 from py_ecc.bls12_381 import G1, G2, add, multiply
 from py_ecc.fields import FQ
 
+from .utils import intrinsic_gas
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -129,6 +131,26 @@ async def test_bigmodexp(mantra):
     expected = (1).to_bytes(1, "big")
     assert result == expected
     print(f"BigModExp test passed: {result.hex()}")
+
+
+async def test_bigmodexp_follows_osaka(mantra):
+    "EIP-7883 pricing and the EIP-7823 1024-byte bound (evm v0.6.6-rc18)."
+    w3 = mantra.async_w3
+
+    def word(n):
+        return n.to_bytes(32, "big")
+
+    # 3^(2^256-1) mod 7 costs 16 (multiplication complexity) * 255 (iterations)
+    data = word(32) * 3 + word(3) + b"\xff" * 32 + word(7)
+    tx = {"to": PRECOMPILE_BIGMODEXP, "data": to_hex(data)}
+    assert await w3.eth.call(tx) == word(6)
+    assert await w3.eth.estimate_gas(tx) == intrinsic_gas(data) + 16 * 255
+
+    # a 1025-byte base is over the bound
+    data = word(1025) + word(1) + word(1) + bytes(1027)
+    tx = {"to": PRECOMPILE_BIGMODEXP, "data": to_hex(data), "gas": hex(200_000)}
+    rsp = await w3.provider.make_request("eth_call", [tx, "latest"])
+    assert "exceeded 1024 bytes" in rsp.get("error", {}).get("message", ""), rsp
 
 
 async def test_bn256add(mantra):

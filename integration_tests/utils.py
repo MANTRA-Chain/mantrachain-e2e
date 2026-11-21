@@ -987,6 +987,12 @@ def adjust_base_fee(parent_fee, gas_limit, gas_used, params):
         return parent_fee + max(delta, 1)
 
 
+def intrinsic_gas(data):
+    "Gas of a call before execution: 21000 plus 4 per zero and 16 per other byte."
+    zeros = data.count(0)
+    return 21000 + 4 * zeros + 16 * (len(data) - zeros)
+
+
 def assert_duplicate(rpc, height):
     res = requests.get(f"{rpc}/block_results?height={height}").json().get("result")
     res = next((tx for tx in res.get("txs_results") if tx["code"] == 0), None)
@@ -1788,3 +1794,19 @@ def proto_iter(buf):
         else:
             raise AssertionError(f"field {num}: unsupported wire type {wire}")
         yield num, val
+
+
+def _proto_varint_bytes(val):
+    out = bytearray()
+    while val > 0x7F:
+        out.append(val & 0x7F | 0x80)
+        val >>= 7
+    out.append(val)
+    return bytes(out)
+
+
+def proto_field(num, payload):
+    "Encode a length-delimited protobuf field."
+    return (
+        _proto_varint_bytes(num << 3 | 2) + _proto_varint_bytes(len(payload)) + payload
+    )
