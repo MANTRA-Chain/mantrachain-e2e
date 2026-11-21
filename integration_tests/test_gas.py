@@ -113,13 +113,13 @@ async def test_block_gas_limit(mantra):
         "gas": exceeded_gas_limit,
         "gasPrice": gas_price,
     }
-    # expect an error due to the block gas limit
-    msg = "exceeds block gas limit"
+    # Osaka caps an EVM tx at 2**24 gas (EIP-7825), under the block gas limit,
+    # so that cap rejects it first
+    msg = "transaction gas limit too high"
     sender = ADDRS["community"]
     with pytest.raises(web3.exceptions.Web3RPCError, match=msg):
         await send_transaction(w3, sender, False, **tx)
 
-    # expect an error on contract call due to block gas limit
     with pytest.raises(web3.exceptions.Web3RPCError, match=msg):
         contract = await get_burn_gas_contract(w3)
         await contract.functions.burnGas(exceeded_gas_limit).transact(
