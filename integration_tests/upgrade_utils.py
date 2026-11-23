@@ -110,18 +110,18 @@ def build_upgrade_package(upgrades_dir):
         d.chmod(mod)
 
 
-def setup_mantra_upgrade(tmp_path_factory, chain, port):
+def setup_mantra_upgrade(tmp_path_factory, chain, port, genesis="genesis"):
+    "Start the cosmovisor chain on the upgrade package's `genesis` binary."
     path = tmp_path_factory.mktemp("upgrade")
     upgrades = path / "upgrades"
     build_upgrade_package(upgrades)
-    # init with genesis binary
     with contextmanager(setup_custom_mantra)(
         path,
         port,
         Path(__file__).parent / "configs/cosmovisor.jsonnet",
         post_init=post_init,
-        chain_binary=str(upgrades / "genesis/bin/mantrachaind"),
-        genesis="genesis",
+        chain_binary=str(upgrades / genesis / "bin/mantrachaind"),
+        genesis=genesis,
         chain=chain,
     ) as mantra:
         yield mantra

@@ -21,15 +21,7 @@ jobs:
           submodules: recursive
           fetch-depth: 1
       - name: Free Disk Space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: false
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+        uses: ./.github/actions/free-disk-space
       - name: Skip marker (commit message)
         run: |
           msg="$(git log -1 --pretty=%B)"
@@ -91,15 +83,7 @@ jobs:
           submodules: recursive
           fetch-depth: 1
       - name: Free Disk Space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: false
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
+        uses: ./.github/actions/free-disk-space
       - name: Install Nix
         uses: cachix/install-nix-action@ba0dd844c9180cbf77aa72a116d6fbc515d0e87b
         with:

@@ -1,0 +1,28 @@
+name: Free Disk Space
+description: >
+  Inline copy of jlumbroso/free-disk-space (android, dotnet, haskell, large
+  packages, docker images, swap). The repo moved to lumbroso-commons, which the
+  org's Actions allow-list doesn't include, and Actions won't resolve the old name.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        df -h /
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+        remove() { sudo apt-get remove -y --fix-missing "$@" || echo "::warning::apt-get remove $* failed"; }
+        remove '^aspnetcore-.*'
+        remove '^dotnet-.*'
+        remove '^llvm-.*'
+        remove 'php.*'
+        remove '^mongodb-.*'
+        remove '^mysql-.*'
+        remove azure-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri
+        remove google-cloud-sdk
+        remove google-cloud-cli
+        sudo apt-get autoremove -y || true
+        sudo apt-get clean || true
+        sudo docker image prune --all --force || true
+        sudo swapoff -a || true
+        sudo rm -f /mnt/swapfile
+        df -h /
