@@ -24,6 +24,7 @@ from .utils import (
     assert_erc20_transfer_log,
     assert_transfer,
     bech32_to_eth,
+    broadcast_tx_sync,
     build_and_deploy_contract_async,
     build_batch_tx,
     build_contract,
@@ -549,17 +550,45 @@ def test_evm_rejects_padded_tx_envelope(mantra, tmp_path):
     padding = proto_field(1024, bytes(100_000))
     padded = proto_field(1, body + padding) + proto_field(2, auth_info)
 
-    def broadcast(tx_bytes):
-        params = {"tx": base64.b64encode(tx_bytes).decode()}
-        req = {"jsonrpc": "2.0", "id": 1, "method": "broadcast_tx_sync"}
-        return requests.post(cli.node_rpc_http, json=req | {"params": params}).json()
-
-    rsp = broadcast(padded)
-    assert "not canonically encoded" in rsp["result"]["log"], rsp
+    rsp = broadcast_tx_sync(cli, padded)
+    assert "not canonically encoded" in rsp["log"], rsp
     # the same signed tx in its canonical envelope goes through
-    rsp = broadcast(canonical)
-    assert rsp["result"]["code"] == 0, rsp
+    rsp = broadcast_tx_sync(cli, canonical)
+    assert rsp["code"] == 0, rsp
     assert w3.eth.wait_for_transaction_receipt(signed.hash).status == 1
+
+
+def test_checktx_rejects_tx_expiring_at_current_height(mantra, tmp_path):
+    """
+    CheckTx runs on the last committed height, and a tx runs no earlier than the
+    next one, so a tx that times out at the current height can never execute.
+    Unpatched, CheckTx still admitted it. Fixed by the cosmos-sdk patch for
+    GHSA-m5cv-cwvp-25hg.
+    """
+    cli = mantra.cosmos_cli()
+
+    def height():
+        "The height the app last committed, which CheckTx runs on."
+        info = requests.get(f"{cli.node_rpc_http}/abci_info").json()
+        return int(info["result"]["response"]["last_block_height"])
+
+    timeout = height() + 2
+    tx = cli.transfer(
+        cli.address("signer1"),
+        cli.address("signer2"),
+        f"1{DEFAULT_DENOM}",
+        generate_only=True,
+    )
+    tx["body"]["timeout_height"] = str(timeout)
+    signed = tmp_path / "timeout_tx.json"
+    signed.write_text(json.dumps(cli.sign_tx_json(tx, "signer1")))
+    tx_bytes = base64.b64decode(cli.encode_signed_tx(signed))
+
+    # send it as soon as the timeout height commits, well before the next block
+    while height() < timeout:
+        time.sleep(0.05)
+    rsp = broadcast_tx_sync(cli, tx_bytes)
+    assert f"block height: {timeout}, timeout height: {timeout}" in rsp["log"], rsp
 
 
 @pytest.mark.connect

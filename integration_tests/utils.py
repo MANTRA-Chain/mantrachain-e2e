@@ -1805,6 +1805,13 @@ def _proto_varint_bytes(val):
     return bytes(out)
 
 
+def broadcast_tx_sync(cli, tx_bytes):
+    "CheckTx result of raw tx bytes, sent straight to CometBFT."
+    params = {"tx": base64.b64encode(tx_bytes).decode()}
+    req = {"jsonrpc": "2.0", "id": 1, "method": "broadcast_tx_sync", "params": params}
+    return requests.post(cli.node_rpc_http, json=req).json()["result"]
+
+
 def proto_field(num, payload):
     "Encode a length-delimited protobuf field."
     return (
