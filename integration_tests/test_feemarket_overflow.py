@@ -85,10 +85,12 @@ async def test_feemarket_gaswanted_overflow_no_halt(overflow_mantra, tmp_path):
     await asyncio.wait_for(w3_wait_for_new_blocks_async(w3, 3), timeout=60)
 
 
-async def flood_block(w3, acct, nonce, count=25):
+async def flood_block(w3, acct, nonce, base_fee, count=25):
     """Overfill a block with high-tip transfers from `nonce`, raising the base
-    fee. Returns the next nonce: evmd's pending nonce ignores queued txs."""
-    base_fee = (await w3.eth.get_block("latest"))["baseFeePerGas"]
+    fee. Returns the next nonce: evmd's pending nonce ignores queued txs.
+    `base_fee` is x/feemarket's: the latest eth block errors until cometbft
+    has indexed its txs."""
+    base_fee = math.ceil(base_fee)
     for i in range(count):
         signed = await sign_transaction(
             w3,
@@ -143,7 +145,7 @@ async def test_dynamic_fee_recheck_overflow_no_halt(recheck_mantra, tmp_path):
     # queue the backlog first, so the tx is starved from its first block on
     flood = ACCOUNTS["signer1"]
     nonce = await w3.eth.get_transaction_count(flood.address)
-    nonce = await flood_block(w3, flood, nonce, count=50)
+    nonce = await flood_block(w3, flood, nonce, base_fee, count=50)
     pids = node_pids(recheck_mantra)
     # broadcast_tx_json would wait for an inclusion that must not happen
     tx_file = tmp_path / "tx.json"
@@ -154,7 +156,7 @@ async def test_dynamic_fee_recheck_overflow_no_halt(recheck_mantra, tmp_path):
     assert rsp["code"] == 0, rsp["raw_log"]
 
     for _ in range(40):
-        nonce = await flood_block(w3, flood, nonce)
+        nonce = await flood_block(w3, flood, nonce, base_fee)
         await w3_wait_for_new_blocks_async(w3, 1)
         if Decimal(cli.query_base_fee()) > base_fee:
             break
