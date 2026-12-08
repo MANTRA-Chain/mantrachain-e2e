@@ -40,7 +40,7 @@ from eth_contract.utils import send_transaction as _send_transaction_async
 from eth_contract.weth import WETH, WETH9_ARTIFACT
 from eth_utils import big_endian_to_int, to_checksum_address
 from hexbytes import HexBytes
-from pystarport import cluster
+from pystarport import cluster, ports
 from pystarport.utils import (
     BondStatus,
     wait_for_block_time,
@@ -1269,6 +1269,11 @@ def assert_validator_bonded(cli, val_addr, staked, moniker):
     assert val["description"]["moniker"] == moniker
     assert val["commission"]["commission_rates"] == DEFAULT_COMMISSION_RATES
     return val
+
+
+def api_url(chain, path):
+    "The REST API url of path on chain's node0."
+    return f"http://127.0.0.1:{ports.api_port(chain.base_port(0))}{path}"
 
 
 def edit_app_cfg(cli, i):

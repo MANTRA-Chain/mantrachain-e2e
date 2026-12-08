@@ -54,10 +54,13 @@ from .doc_utils import (
 )
 from .ibc_utils import (
     IBCNetwork,
+    assert_rate_limited_transfer,
     create_channel,
     create_connection,
     ibc_denom_hash,
     ibc_timeout_ns,
+    query_rate_limits,
+    remove_rate_limit,
 )
 from .network import Hermes, Mantra, setup_custom_mantra
 from .utils import (
@@ -1970,3 +1973,21 @@ def test_consumer_multisig(ibc, tmp_path):
     )
     names = [r["name"] for r in created["registries"]]
     assert registry_name in names, names
+
+
+def test_provider_transfer_rate_limit(ibc, tmp_path):
+    """The provider rate-limits its transfers to the consumer.
+
+    On the provider the transfer stack is wrapped by the rate-limiting and ICS
+    provider middlewares, so the quota has to hold through both.
+    """
+    assert_rate_limited_transfer(
+        ibc.ibc1, ibc.ibc2, tmp_path, channel=TRANSFER_CHANNEL_ID
+    )
+
+    # lift the limit again so it cannot throttle other provider -> consumer sends
+    remove_rate_limit(ibc.ibc1, tmp_path, channel=TRANSFER_CHANNEL_ID)
+    limits = query_rate_limits(ibc.ibc1)
+    assert not any(
+        rl["path"]["channel_or_client_id"] == TRANSFER_CHANNEL_ID for rl in limits
+    ), limits
