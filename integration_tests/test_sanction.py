@@ -5,6 +5,7 @@ from eth_contract.contract import Contract
 from eth_contract.erc20 import ERC20
 from eth_contract.utils import get_initcode
 from eth_contract.weth import WETH, WETH9_ARTIFACT
+from pystarport.utils import wait_for_block
 
 from .utils import (
     ACCOUNTS,
@@ -47,9 +48,18 @@ def full_sanctioner(address):
 
 def new_user(cli, name):
     user = cli.create_account(name)["address"]
-    amt = 9_000_000_000_000_000 // WEI_PER_DENOM
+    # enough for eth_estimateGas, which wants gasLimit * baseFee covered
+    amt = 90_000_000_000_000_000 // WEI_PER_DENOM
     assert_transfer(cli, cli.address("community"), user, amt=amt)
     return user
+
+
+def assert_never_mined(mantra, txhash):
+    "JSON-RPC returns the hash before the ante runs; the ante drops it at recheck."
+    cli = mantra.cosmos_cli()
+    wait_for_block(cli, cli.block_height() + 3)
+    with pytest.raises(web3.exceptions.TransactionNotFound):
+        mantra.w3.eth.get_transaction_receipt(txhash)
 
 
 def test_blacklist(mantra, tmp_path):
@@ -62,15 +72,10 @@ def test_blacklist(mantra, tmp_path):
     propose(mantra, tmp_path, "SanctionAddresses", **fields)
     assert user in cli.query_blacklist()
 
-    err = f"{bech32_to_eth(user)} is blacklisted"
-    with pytest.raises(web3.exceptions.Web3RPCError, match=err):
-        mantra.w3.eth.send_transaction(
-            {
-                "from": bech32_to_eth(user),
-                "to": bech32_to_eth(community),
-                "value": 1000,
-            }
-        )
+    recipient = bech32_to_eth(cli.create_account("recipient")["address"])
+    tx = {"from": bech32_to_eth(user), "to": recipient, "value": 1000}
+    assert_never_mined(mantra, mantra.w3.eth.send_transaction(tx))
+    assert mantra.w3.eth.get_balance(recipient) == 0
     rsp = cli.transfer(user, community, f"1{DEFAULT_DENOM}")
     assert rsp["code"] != 0 and "is blacklisted" in rsp["raw_log"], rsp
     # receiving still works
@@ -112,7 +117,7 @@ def deploy(w3, artifact):
     return send_transaction(w3, {"data": get_initcode(artifact)})["contractAddress"]
 
 
-def delegate(w3, authority, target, data="0x"):
+def delegate(w3, authority, target, data="0x", check=True):
     "Delegate `authority` to `target` and call it, with community paying the gas."
     auth = authority.sign_authorization(
         {
@@ -128,7 +133,7 @@ def delegate(w3, authority, target, data="0x"):
         "gas": 200_000,
         "authorizationList": [auth],
     }
-    return send_transaction(w3, tx)
+    return send_transaction(w3, tx, check=check)
 
 
 @pytest.fixture(scope="module")
@@ -201,9 +206,7 @@ def test_eip7702_sweep(mantra, sanction):
     victim = funded_account(w3)
     held = w3.eth.get_balance(victim.address)
     sanction(victim.address)
-    err = f"authorization signer {victim.address} is blacklisted"
-    with pytest.raises(web3.exceptions.Web3RPCError, match=err):
-        delegate(w3, victim, sweeper, sweep)
+    assert_never_mined(mantra, delegate(w3, victim, sweeper, sweep, check=False))
     assert w3.eth.get_balance(victim.address) == held
 
 
