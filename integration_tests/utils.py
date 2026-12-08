@@ -80,6 +80,8 @@ CONSUMER_GAS_AMT = float(os.getenv("CONSUMER_GAS_AMT", 87600000000))
 DEFAULT_GAS = 200000
 WEI_PER_ETH = 10**18  # 10^18 wei == 1 ether
 WEI_PER_DENOM = int(os.getenv("WEI_PER_DENOM", 1))  # 1 wei == 1 amantra
+# without the app-side mempool, json-rpc serves queries but refuses submission
+MEMPOOL_DISABLED = "EVM mempool is disabled"
 ADDRESS_PREFIX = os.getenv("ADDRESS_PREFIX", "mantra")
 CMD = os.getenv("CMD", "mantrachaind")
 
@@ -1283,6 +1285,14 @@ def edit_app_cfg(cli, i):
         },
     )
     ensure_comet_mempool_app(cli.data_root)
+
+
+def account_meta(cli, addr):
+    "(account_number, sequence), whether or not the account JSON is amino-wrapped."
+    val = cli.account(addr)["account"]
+    val = val.get("value", val)
+    val = val.get("base_account", val)
+    return int(val["account_number"]), int(val.get("sequence", 0))
 
 
 def ensure_comet_mempool_app(base_dir):

@@ -34,6 +34,13 @@ class ModeInfo(ProtoEntity):
     multi = Field("bytes", 2)
 
 
+class SignDoc(ProtoEntity):
+    body_bytes = Field("bytes", 1)
+    auth_info_bytes = Field("bytes", 2)
+    chain_id = Field("string", 3)
+    account_number = Field("uint64", 4)
+
+
 class SignerInfo(ProtoEntity):
     public_key = Field("bytes", 1)
     mode_info = Field("bytes", 2)
