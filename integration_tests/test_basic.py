@@ -22,6 +22,7 @@ from .utils import (
     AsyncTestRevert,
     Contract,
     assert_erc20_transfer_log,
+    assert_fee_burned,
     assert_transfer,
     bech32_to_eth,
     broadcast_tx_sync,
@@ -878,3 +879,8 @@ def test_evm_send_recipient(mantra):
 
     with pytest.raises(Exception, match="invalid to-address"):
         send("0xdead")
+
+
+def test_evm_fee_burned(mantra):
+    receipt = send_transaction(mantra.w3, {"to": ADDRS["signer1"], "value": 1})
+    assert_fee_burned(mantra.cosmos_cli(), receipt)

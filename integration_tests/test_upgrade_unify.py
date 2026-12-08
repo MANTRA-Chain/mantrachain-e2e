@@ -1,6 +1,7 @@
 import json
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import requests
@@ -16,6 +17,7 @@ from .upgrade_utils import (
     setup_mantra_upgrade,
 )
 from .utils import (
+    ACCOUNTS,
     ADDRS,
     CHAIN_ID,
     DEFAULT_DENOM,
@@ -24,7 +26,10 @@ from .utils import (
     AsyncGreeter,
     Greeter,
     abci_query,
+    account_meta,
+    api_url,
     assert_create_tokenfactory_denom,
+    assert_fee_burned,
     assert_grant_authorizations,
     assert_mint_tokenfactory_denom,
     assert_set_tokenfactory_denom,
@@ -43,6 +48,7 @@ from .utils import (
     instantiate_contract_pair,
     module_address,
     send_grant_spend_limit,
+    send_transaction_async,
     store_query,
     update_consumer_chain,
     update_node_cmd,
@@ -56,6 +62,8 @@ STAKING = "0x0000000000000000000000000000000000000800"
 WAIT_HEIGHT = 16
 # blacklisted in genesis, see cosmovisor.jsonnet
 V8_4_EXPLOITER = "mantra13n9sk3p8x7tpq9adgxvzv9q0qev953mld0hwva"
+# how long an allowance granted before the v8.11.0 hop outlives it
+ALLOWANCE_TTL = 90
 
 
 @pytest.fixture(scope="module")
@@ -276,10 +284,17 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.10.0-pre.1: {blacklist}"
     verify_ica_removed(cli, tmp_path)
 
-    # v8.11.0 brings sdk v0.54 and the app-side mempool
+    # v8.11.0 brings sdk v0.54 (auth v6 and feegrant v3 migrations) and the
+    # app-side mempool
+    numbered = cli.address("signer2")
+    number, _ = account_meta(cli, numbered)
+    allowance = grant_expiring_allowance(cli)
     ensure_comet_mempool_app(c.base_dir)
     cli = do_upgrade(c, "v8.11.0", cli.block_height() + WAIT_HEIGHT)
+    assert allowance_granted(c, *allowance[:2]), "expired before the hop"
     verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
+    verify_account_numbers(cli, numbered, number)
+    await verify_evm_fees(cli, w3)
 
     # grpc-only historical queries via the frozen node2 archive (backend for node0)
     grpc_node = 2
@@ -353,6 +368,9 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
                 proc.terminate()
                 proc.wait()
 
+    # the allowance expires on the new binary only now
+    verify_allowance_pruned(c, *allowance)
+
 
 def verify_provider(cli):
     params = cli.get_params("provider")
@@ -393,6 +411,51 @@ def verify_contract_pair(cli, addrs, field, name="signer1"):
         gas=WASM_GAS,
     )
     assert res["code"] == 0, res["raw_log"]
+
+
+async def verify_evm_fees(cli, w3):
+    "Virtual fee collection needs an 18-decimal display unit to charge the fee."
+    metadata = cli.query_bank_denom_metadata(DEFAULT_DENOM)
+    units = {u["denom"]: int(u.get("exponent", 0)) for u in metadata["denom_units"]}
+    assert units.get(metadata["display"]) == 18, metadata
+
+    receipt = await send_transaction_async(
+        w3, ACCOUNTS["community"], to=ADDRS["signer1"], value=1000
+    )
+    assert receipt.status == 1
+    assert_fee_burned(cli, receipt)
+
+
+def verify_account_numbers(cli, addr, number):
+    "Existing numbers stay; a new account draws a pseudorandom one and signs with it."
+    assert account_meta(cli, addr)[0] == number
+    community = cli.address("community")
+    new = cli.create_account(f"post_sdk54_{time.time_ns()}")["address"]
+    assert_transfer(cli, community, new, amt=10**17)
+    assert account_meta(cli, new)[0] >= 1 << 63
+    assert_transfer(cli, new, community)
+
+
+def grant_expiring_allowance(cli):
+    "An allowance with an expiry, so its queue entry predates feegrant v3."
+    granter, grantee = cli.address("signer1"), cli.address("community")
+    expiry = datetime.now(timezone.utc) + timedelta(seconds=ALLOWANCE_TTL)
+    expiration = expiry.strftime("%Y-%m-%dT%H:%M:%SZ")
+    rsp = cli.grant_fee_allowance(granter, grantee, expiration=expiration)
+    assert rsp["code"] == 0, rsp["raw_log"]
+    return granter, grantee, expiry
+
+
+def allowance_granted(c, granter, grantee):
+    rsp = requests.get(api_url(c, f"/cosmos/feegrant/v1beta1/allowances/{grantee}"))
+    return any(a["granter"] == granter for a in rsp.json()["allowances"])
+
+
+def verify_allowance_pruned(c, granter, grantee, expiry):
+    "Pruning decodes the migrated queue entry; a bad one would halt the chain."
+    time.sleep(max(0, (expiry - datetime.now(timezone.utc)).total_seconds()))
+    wait_for_new_blocks(c.cosmos_cli(), 2)
+    assert not allowance_granted(c, granter, grantee)
 
 
 ICA_STORES = ["icahost", "icacontroller"]
