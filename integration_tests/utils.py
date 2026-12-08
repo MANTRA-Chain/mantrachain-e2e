@@ -1292,6 +1292,17 @@ def edit_app_cfg(cli, i):
     ensure_comet_mempool_app(cli.data_root)
 
 
+def assert_fee_burned(cli, receipt):
+    "x/tax burns an eth tx's fee in its own block, so virtual fees must land first."
+    height = receipt["blockNumber"]
+    rsp = requests.get(f"{cli.node_rpc_http}/block_results?height={height}").json()
+    events = rsp["result"]["finalize_block_events"]
+    burned = find_log_event_attrs(events, "burn_fees", lambda a: "amount" in a)
+    fee = receipt["gasUsed"] * receipt["effectiveGasPrice"] // WEI_PER_DENOM
+    assert int(burned["amount"].removesuffix(DEFAULT_DENOM)) >= fee, burned
+    assert cli.balance(module_address("fee_collector"), height=height) == 0
+
+
 def account_meta(cli, addr):
     "(account_number, sequence), whether or not the account JSON is amino-wrapped."
     val = cli.account(addr)["account"]
