@@ -648,12 +648,14 @@ async def retry_on_nonce_mismatch(fn, *args, max_retries=3, **kwargs):
             return await fn(*args, **kwargs)
         except Exception as e:
             msg = str(e).lower()
-            # "already known": the tx is already in the mempool, give it longer
-            known = "already known" in msg
+            # "already known": the tx is already in the mempool; "already
+            # reserved": a cosmos tx from the same address (e.g. the relayer's)
+            # is, until the recheck after it commits. Give both longer.
+            wait = "already known" in msg or "already reserved" in msg
             nonce = "nonce" in msg and ("lower" in msg or "invalid" in msg)
-            if not (known or nonce) or attempt == max_retries - 1:
+            if not (wait or nonce) or attempt == max_retries - 1:
                 raise
-            await asyncio.sleep(2.0 if known else 1.0)
+            await asyncio.sleep(2.0 if wait else 1.0)
 
 
 async def call_with_retry_async(fn, expect_error=False, max_retries=3, retry_delay=0.1):
