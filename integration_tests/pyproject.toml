@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "End-to-end integration tests for MANTRA Chain"
 requires-python = ">=3.12"
 dependencies = [
+    "tomlkit>=0.15.1",
     "pytest>=9.0.3",
     "pystarport @ git+https://github.com/MANTRA-Chain/pystarport.git@main",
     "pytest-github-actions-annotate-failures>=0.3.0",

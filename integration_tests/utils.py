@@ -21,6 +21,7 @@ import bech32
 import eth_utils
 import requests
 import solcx
+import tomlkit
 import web3
 from dateutil.parser import isoparse
 from dotenv import load_dotenv
@@ -1007,8 +1008,9 @@ def assert_duplicate(rpc, height):
 
 def fund_acc(w3, acc, fund=4_000_000_000_000_000_000):
     addr = acc.address
-    if w3.eth.get_balance(addr, "latest") == 0:
-        tx = {"to": addr, "value": fund, "gasPrice": w3.eth.gas_price}
+    bal = w3.eth.get_balance(addr, "latest")
+    if bal < fund:
+        tx = {"to": addr, "value": fund - bal, "gasPrice": w3.eth.gas_price}
         send_transaction(w3, tx)
         assert w3.eth.get_balance(addr, "latest") == fund
 
@@ -1268,7 +1270,7 @@ def assert_validator_bonded(cli, val_addr, staked, moniker):
 
 
 def edit_app_cfg(cli, i):
-    # Modify the json-rpc addresses to avoid conflict
+    "Prepare a node added to a running cluster: own json-rpc ports, app mempool."
     cluster.edit_app_cfg(
         cli.home(i) / "config/app.toml",
         cli.base_port(i),
@@ -1280,6 +1282,15 @@ def edit_app_cfg(cli, i):
             },
         },
     )
+    ensure_comet_mempool_app(cli.data_root)
+
+
+def ensure_comet_mempool_app(base_dir):
+    "Hand every node's comet mempool under base_dir to the app (evm v0.7)."
+    for path in Path(base_dir).rglob("node*/config/config.toml"):
+        cfg = tomlkit.parse(path.read_text())
+        cfg["mempool"]["type"] = "app"
+        path.write_text(tomlkit.dumps(cfg))
 
 
 def duration(duration_str):
@@ -1574,21 +1585,6 @@ def update_consumer_chain(
     rsp = cli.provider_update_consumer(msg_path, **kwargs)
     assert rsp["code"] == 0, f"Failed to update consumer: {rsp.get('raw_log', '')}"
     return rsp
-
-
-async def wait_for_unconfirmed_txs(url: str, min_txs: int = 1, timeout_s: float = 5.0):
-    deadline = time.monotonic() + timeout_s
-    last = None
-    while time.monotonic() < deadline:
-        last = requests.get(f"{url}/num_unconfirmed_txs").json()
-        try:
-            n = int(last["result"]["n_txs"])
-        except Exception:
-            n = 0
-        if n >= min_txs:
-            return n
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"expected >= {min_txs} unconfirmed txs, last={last}")
 
 
 # overrides on an address nothing reads, so they must not move a precompile's answer

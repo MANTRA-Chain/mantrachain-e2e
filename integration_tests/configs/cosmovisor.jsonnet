@@ -12,6 +12,8 @@ local coin_type = config['mantra-canary-net-1'].validators[0]['coin-type'];
 config {
   'mantra-canary-net-1'+: {
     config+: {
+      // the genesis binary predates 'app', see ensure_comet_mempool_app
+      mempool+: { type: 'flood' },
       consensus+: {
         timeout_commit: '500ms',
       },

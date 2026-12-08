@@ -38,6 +38,7 @@ from .utils import (
     create_periodic_vesting_acct,
     denom_to_erc20_address,
     derive_new_account,
+    ensure_comet_mempool_app,
     eth_to_bech32,
     instantiate_contract_pair,
     module_address,
@@ -274,6 +275,11 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     blacklist = cli.query_blacklist()
     assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.10.0-pre.1: {blacklist}"
     verify_ica_removed(cli, tmp_path)
+
+    # v8.11.0 brings sdk v0.54 and the app-side mempool
+    ensure_comet_mempool_app(c.base_dir)
+    cli = do_upgrade(c, "v8.11.0", cli.block_height() + WAIT_HEIGHT)
+    verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
 
     # grpc-only historical queries via the frozen node2 archive (backend for node0)
     grpc_node = 2

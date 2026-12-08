@@ -13,11 +13,11 @@ let
   };
 in
 builder {
-  version = "v8.9.0";
+  version = "v8.11.0";
   owner = "MANTRA-Chain";
-  rev = "88304550fabc50d548dc7b1fc8551bd18f5a21d0";
-  hash = "sha256-4zEn9b3k6AD/J8vcevsWsxFn60vMtNFXatfgRr9wSoA=";
-  vendorHash = "sha256-rEj9Hy00FPHrd+ysc9ZIg9Q7ibwgehgOuNWIMZHj4nY=";
+  rev = "61ff016662dfec1bfe699a389c38046eb378a4fa";
+  hash = "sha256-12s2JKnyh7TToiM4zTO6AbVtgMmbO+WXqc/YQab0/3k=";
+  vendorHash = "sha256-gJSJmrah6kJUX7N5CaBkSQufNAoFky3cEbcmIav4vPQ=";
   wasmvmVersion = "v3.0.10";
   goVersion = "1.26";
 }

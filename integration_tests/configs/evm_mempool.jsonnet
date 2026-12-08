@@ -1,15 +1,14 @@
-// evmd needs comet-bft mempool.type 'app'; other binaries keep flood.
-function(chain) if chain.cmd == 'evmd' then {
+// comet's mempool.type for a chain: 'app' runs the EVM mempool, 'flood' is for
+// binaries without one
+local flood_cmds = [
+  'simd',  // no EVM mempool
+  'nvnmchaind',  // cosmos/evm too old for the app mempool
+];
+
+function(chain) {
   config+: {
     mempool+: {
-      type+: 'app',
+      type: if std.member(flood_cmds, chain.cmd) then 'flood' else 'app',
     },
   },
-  'app-config'+: {
-    evm+: {
-      mempool: {
-        'operate-exclusively': true,
-      },
-    },
-  },
-} else {}
+}
