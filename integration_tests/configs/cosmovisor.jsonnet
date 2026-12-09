@@ -4,7 +4,7 @@ local constant = import 'constant.jsonnet';
 local coins = constant.coins;
 local coin_type = config['mantra-canary-net-1'].validators[0]['coin-type'];
 
-// Merged upgrade genesis: starts from the v8.4.0 binary and upgrades
+// Merged upgrade genesis: starts from the v8.5.0-pre.1 binary and upgrades
 // through the rest of v8.x. Topology is 2 validators (node0, node1) + 1
 // non-validating fullnode (node2). node2 is frozen at an early height and reused
 // as a grpc-only archive node for the historical-query checks, so it must not
@@ -38,7 +38,7 @@ config {
             max_deposit_period: '6s',
           },
         },
-        // the v8.4.0 upgrade handler blacklisted it; starting on v8.4.0 it has
+        // the v8.4.0 upgrade handler blacklisted it; starting past it, it has
         // to come from genesis, for the sanction v2 migration in v8.10.0-pre.1
         sanction+: {
           blacklist_accounts: ['mantra13n9sk3p8x7tpq9adgxvzv9q0qev953mld0hwva'],

@@ -28,7 +28,7 @@ def custom_mantra(request, tmp_path_factory):
     path = tmp_path_factory.mktemp(name)
     upgrades = path / "upgrades"
     build_upgrade_package(upgrades)
-    genesis = "v8.4.0"
+    genesis = "v8.5.0-pre.1"
     binary = str(upgrades / f"{genesis}/bin/{CMD}")
     yield from prepare_network(
         path,
@@ -50,8 +50,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra):
         do_upgrade(c.ibc1, plan, c.ibc1.cosmos_cli().block_height() + WAIT_HEIGHT)
 
     # upgrade mid-flow, so the transfers back exercise a migrated chain
-    await assert_ibc_transfer_flow(c, upgrade_cb=lambda: upgrade("v8.5.0-pre.1"))
-    upgrade("v8.7.0-pre.1")
+    await assert_ibc_transfer_flow(c, upgrade_cb=lambda: upgrade("v8.7.0-pre.1"))
     upgrade("v8.8.0")
     # v8.10.0-pre.1 removes the ICA module and its IBC routes; transfers still relay
     upgrade("v8.10.0-pre.1")
