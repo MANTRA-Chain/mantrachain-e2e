@@ -31,19 +31,22 @@ from .utils import (
     DEFAULT_DENOM,
     KEYS,
     WETH_ADDRESS,
+    api_url,
     build_and_deploy_contract_async,
     escrow_address,
     find_duplicate,
     find_fee,
     ibc_denom_address,
+    module_address,
     parse_events_rpc,
+    submit_gov_proposal,
     wait_for_balance_change,
 )
 
 RATE_LIMIT_CHANNEL = "channel-0"
-# ibc-apps' rate-limiting v10 is the upstreamed Stride module, so it keeps
-# Stride's REST path and ratelimit.v1 msgs
-RATE_LIMIT_URL = "/Stride-Labs/ibc-rate-limiting/ratelimit"
+# ibc-go v11's module; the legacy one is ibc-apps' (Stride's), which it replaced
+RATE_LIMIT_URL = "/ibc/apps/rate-limiting/v1"
+LEGACY_RATE_LIMIT_URL = "/Stride-Labs/ibc-rate-limiting/ratelimit"
 
 
 class IBCNetwork(NamedTuple):
@@ -282,12 +285,86 @@ def ibc_denom_hash(path):
     return hashlib.sha256(path.encode()).hexdigest().upper()
 
 
+def rate_limit_msg(kind, legacy=False, **fields):
+    "A gov-signed rate-limit msg on DEFAULT_DENOM; legacy names the signer authority."
+    pkg = "ratelimit.v1" if legacy else "ibc.applications.rate_limiting.v1"
+    signer = "authority" if legacy else "signer"
+    return {
+        "@type": f"/{pkg}.Msg{kind}RateLimit",
+        signer: module_address("gov"),
+        "denom": DEFAULT_DENOM,
+        **fields,
+    }
+
+
+def submit_rate_limit(chain, tmp_path, kind, **fields):
+    "Pass a gov proposal carrying one rate-limiting msg."
+    # the default 200k gas falls just short of the proposal's deposit write
+    submit_gov_proposal(chain, tmp_path, [rate_limit_msg(kind, **fields)], gas=300000)
+
+
+def remove_rate_limit(chain, tmp_path, channel=RATE_LIMIT_CHANNEL):
+    submit_rate_limit(chain, tmp_path, "Remove", channel_or_client_id=channel)
+
+
 def query_rate_limit(chain, denom=DEFAULT_DENOM, channel=RATE_LIMIT_CHANNEL):
-    port = ports.api_port(chain.base_port(0))
-    url = f"http://127.0.0.1:{port}{RATE_LIMIT_URL}/ratelimit/{channel}/by_denom"
-    rsp = requests.get(url, params={"denom": denom}).json()
+    # the doubled segment is ibc-go's own http annotation, not a typo
+    path = f"{RATE_LIMIT_URL}/ratelimit/ratelimit/{channel}/by_denom"
+    rsp = requests.get(api_url(chain, path), params={"denom": denom}).json()
     assert "rate_limit" in rsp, rsp
     return rsp["rate_limit"]
+
+
+def query_rate_limits(chain, url=RATE_LIMIT_URL):
+    "The list route; pass LEGACY_RATE_LIMIT_URL for ibc-apps' module."
+    rsp = requests.get(api_url(chain, f"{url}/ratelimits")).json()
+    assert "rate_limits" in rsp, rsp
+    return rsp["rate_limits"] or []
+
+
+def assert_rate_limited_transfer(
+    src, dst, tmp_path, channel=RATE_LIMIT_CHANNEL, max_percent_send=1
+):
+    """Quota the channel, then check it bounds src -> dst transfers.
+
+    A send over the quota is rejected on the ICS4 send path; an in-quota one
+    lands on dst and is recorded as outflow.
+    """
+    src_cli = src.cosmos_cli()
+    dst_cli = dst.cosmos_cli()
+    sender = src_cli.address("community")
+    receiver = dst_cli.address("community")
+
+    submit_rate_limit(
+        src,
+        tmp_path,
+        "Add",
+        channel_or_client_id=channel,
+        max_percent_send=str(max_percent_send),
+        max_percent_recv="100",
+        duration_hours="24",
+    )
+    limit = query_rate_limit(src, channel=channel)
+    assert limit["quota"]["max_percent_send"] == str(max_percent_send), limit
+    quota = int(limit["flow"]["channel_value"]) * max_percent_send // 100
+    balance = src_cli.balance(sender)
+    assert balance > quota + 10**18, f"{balance} cannot exceed the {quota} send quota"
+
+    rsp = src_cli.ibc_transfer(
+        receiver, f"{quota + 1}{DEFAULT_DENOM}", channel, from_=sender
+    )
+    assert rsp["code"] != 0, rsp
+    assert "quota" in rsp["raw_log"], rsp["raw_log"]
+
+    amt = 10**18
+    dst_denom = f"ibc/{ibc_denom_hash(f'transfer/{channel}/{DEFAULT_DENOM}')}"
+    balance_bf = dst_cli.balance(receiver, dst_denom)
+    rsp = src_cli.ibc_transfer(receiver, f"{amt}{DEFAULT_DENOM}", channel, from_=sender)
+    assert rsp["code"] == 0, rsp["raw_log"]
+    assert wait_for_balance_change(dst_cli, receiver, dst_denom, balance_bf) == (
+        balance_bf + amt
+    )
+    assert int(query_rate_limit(src, channel=channel)["flow"]["outflow"]) == amt
 
 
 MSG_TRANSFER = "/ibc.applications.transfer.v1.MsgTransfer"

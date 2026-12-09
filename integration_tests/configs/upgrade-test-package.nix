@@ -23,7 +23,9 @@ let
   releases = {
     "v8.7.0-pre.1" = pkgs.callPackage ../../nix/v8.7.0/default.nix { };
     "v8.8.0" = pkgs.callPackage ../../nix/v8.8.0/default.nix { };
-    "v8.10.0-pre.1" = if useLiteMode then localMantrachaindWrapper else pkgs.mantrachaind;
+    # the released line: cometbft v0.38, so comet keeps the flood mempool
+    "v8.10.0-pre.1" = pkgs.callPackage ../../nix/v8.10.0/default.nix { };
+    "v8.11.0" = if useLiteMode then localMantrachaindWrapper else pkgs.mantrachaind;
   };
   packageName = "upgrade-test-package" + (if useLiteMode then "-lite" else "-full");
 in

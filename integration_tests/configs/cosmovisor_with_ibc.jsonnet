@@ -4,6 +4,10 @@ local ibc = import 'ibc_evmd.jsonnet';
 // upgrades run while an IBC channel is live.
 ibc {
   'mantra-canary-net-1'+: {
+    config+: {
+      // the genesis binary predates 'app', see ensure_comet_mempool_app
+      mempool+: { type: 'flood' },
+    },
     'app-config'+: {
       evm+: {
         'evm-chain-id': 5887,

@@ -21,6 +21,7 @@ import bech32
 import eth_utils
 import requests
 import solcx
+import tomlkit
 import web3
 from dateutil.parser import isoparse
 from dotenv import load_dotenv
@@ -39,7 +40,7 @@ from eth_contract.utils import send_transaction as _send_transaction_async
 from eth_contract.weth import WETH, WETH9_ARTIFACT
 from eth_utils import big_endian_to_int, to_checksum_address
 from hexbytes import HexBytes
-from pystarport import cluster
+from pystarport import cluster, ports
 from pystarport.utils import (
     BondStatus,
     wait_for_block_time,
@@ -74,11 +75,11 @@ EVM_CHAIN_ID = int(os.getenv("EVM_CHAIN_ID", 7888))
 # the default initial base fee used by integration tests
 DEFAULT_GAS_AMT = float(os.getenv("DEFAULT_GAS_AMT", 40000000000))
 DEFAULT_GAS_PRICE = f"{DEFAULT_GAS_AMT}{DEFAULT_DENOM}"
-# consumer-chain (nvnmchaind) gas price floor, pinned to feemarket min_gas_price
-CONSUMER_GAS_AMT = float(os.getenv("CONSUMER_GAS_AMT", 87600000000))
 DEFAULT_GAS = 200000
 WEI_PER_ETH = 10**18  # 10^18 wei == 1 ether
 WEI_PER_DENOM = int(os.getenv("WEI_PER_DENOM", 1))  # 1 wei == 1 amantra
+# without the app-side mempool, json-rpc serves queries but refuses submission
+MEMPOOL_DISABLED = "EVM mempool is disabled"
 ADDRESS_PREFIX = os.getenv("ADDRESS_PREFIX", "mantra")
 CMD = os.getenv("CMD", "mantrachaind")
 
@@ -645,12 +646,14 @@ async def retry_on_nonce_mismatch(fn, *args, max_retries=3, **kwargs):
             return await fn(*args, **kwargs)
         except Exception as e:
             msg = str(e).lower()
-            # "already known": the tx is already in the mempool, give it longer
-            known = "already known" in msg
+            # "already known": the tx is already in the mempool; "already
+            # reserved": a cosmos tx from the same address (e.g. the relayer's)
+            # is, until the recheck after it commits. Give both longer.
+            wait = "already known" in msg or "already reserved" in msg
             nonce = "nonce" in msg and ("lower" in msg or "invalid" in msg)
-            if not (known or nonce) or attempt == max_retries - 1:
+            if not (wait or nonce) or attempt == max_retries - 1:
                 raise
-            await asyncio.sleep(2.0 if known else 1.0)
+            await asyncio.sleep(2.0 if wait else 1.0)
 
 
 async def call_with_retry_async(fn, expect_error=False, max_retries=3, retry_delay=0.1):
@@ -1007,8 +1010,9 @@ def assert_duplicate(rpc, height):
 
 def fund_acc(w3, acc, fund=4_000_000_000_000_000_000):
     addr = acc.address
-    if w3.eth.get_balance(addr, "latest") == 0:
-        tx = {"to": addr, "value": fund, "gasPrice": w3.eth.gas_price}
+    bal = w3.eth.get_balance(addr, "latest")
+    if bal < fund:
+        tx = {"to": addr, "value": fund - bal, "gasPrice": w3.eth.gas_price}
         send_transaction(w3, tx)
         assert w3.eth.get_balance(addr, "latest") == fund
 
@@ -1267,8 +1271,13 @@ def assert_validator_bonded(cli, val_addr, staked, moniker):
     return val
 
 
+def api_url(chain, path):
+    "The REST API url of path on chain's node0."
+    return f"http://127.0.0.1:{ports.api_port(chain.base_port(0))}{path}"
+
+
 def edit_app_cfg(cli, i):
-    # Modify the json-rpc addresses to avoid conflict
+    "Prepare a node added to a running cluster: own json-rpc ports, app mempool."
     cluster.edit_app_cfg(
         cli.home(i) / "config/app.toml",
         cli.base_port(i),
@@ -1280,6 +1289,34 @@ def edit_app_cfg(cli, i):
             },
         },
     )
+    ensure_comet_mempool_app(cli.data_root)
+
+
+def assert_fee_burned(cli, receipt):
+    "x/tax burns an eth tx's fee in its own block, so virtual fees must land first."
+    height = receipt["blockNumber"]
+    rsp = requests.get(f"{cli.node_rpc_http}/block_results?height={height}").json()
+    events = rsp["result"]["finalize_block_events"]
+    burned = find_log_event_attrs(events, "burn_fees", lambda a: "amount" in a)
+    fee = receipt["gasUsed"] * receipt["effectiveGasPrice"] // WEI_PER_DENOM
+    assert int(burned["amount"].removesuffix(DEFAULT_DENOM)) >= fee, burned
+    assert cli.balance(module_address("fee_collector"), height=height) == 0
+
+
+def account_meta(cli, addr):
+    "(account_number, sequence), whether or not the account JSON is amino-wrapped."
+    val = cli.account(addr)["account"]
+    val = val.get("value", val)
+    val = val.get("base_account", val)
+    return int(val["account_number"]), int(val.get("sequence", 0))
+
+
+def ensure_comet_mempool_app(base_dir):
+    "Hand every node's comet mempool under base_dir to the app (evm v0.7)."
+    for path in Path(base_dir).rglob("node*/config/config.toml"):
+        cfg = tomlkit.parse(path.read_text())
+        cfg["mempool"]["type"] = "app"
+        path.write_text(tomlkit.dumps(cfg))
 
 
 def duration(duration_str):
@@ -1574,21 +1611,6 @@ def update_consumer_chain(
     rsp = cli.provider_update_consumer(msg_path, **kwargs)
     assert rsp["code"] == 0, f"Failed to update consumer: {rsp.get('raw_log', '')}"
     return rsp
-
-
-async def wait_for_unconfirmed_txs(url: str, min_txs: int = 1, timeout_s: float = 5.0):
-    deadline = time.monotonic() + timeout_s
-    last = None
-    while time.monotonic() < deadline:
-        last = requests.get(f"{url}/num_unconfirmed_txs").json()
-        try:
-            n = int(last["result"]["n_txs"])
-        except Exception:
-            n = 0
-        if n >= min_txs:
-            return n
-        await asyncio.sleep(0.1)
-    raise AssertionError(f"expected >= {min_txs} unconfirmed txs, last={last}")
 
 
 # overrides on an address nothing reads, so they must not move a precompile's answer

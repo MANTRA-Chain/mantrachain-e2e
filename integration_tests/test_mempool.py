@@ -94,6 +94,8 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
     p["block"]["max_bytes"] = max_bytes
     p["evidence"]["max_bytes"] = max_bytes
     p.pop("version", None)
+    # the query returns the AuthorityParams as "authority", the msg calls it "auth"
+    p["auth"] = p.pop("authority", None)
     submit_gov_proposal(
         mantra_mempool,
         tmp_path,
