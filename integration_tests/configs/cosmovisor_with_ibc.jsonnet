@@ -1,7 +1,7 @@
 local ibc = import 'ibc_evmd.jsonnet';
 
-// Starts from the v8.3.0 genesis binary, paired with an evmd chain so the
-// upgrades run while an IBC channel is live.
+// Starts from the v8.4.0 binary, paired with an evmd chain so the upgrades run
+// while an IBC channel is live.
 ibc {
   'mantra-canary-net-1'+: {
     'app-config'+: {

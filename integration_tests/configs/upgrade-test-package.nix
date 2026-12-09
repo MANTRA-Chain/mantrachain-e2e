@@ -24,12 +24,6 @@ let
     exec "$REAL_MANTRACHAIND" "$@"
   '';
   releases = {
-    genesis = builder {
-      version = "v8.3.0";
-      rev = "2ca2afe4ab4bb97de94719faa9d61dbb27634979";
-      hash = "sha256-KFqHk7J7cua9Ra7w4kXxMhZsWPkorl5YBSDyBg6mwfo=";
-      vendorHash = "sha256-vCcg2vKjNmgPP8GDdvsbIi9tveiAdP4/hmZKp2cwWD0=";
-    };
     "v8.4.0" = builder {
       version = "v8.4.0";
       rev = "5c08d7bd9e2619952707dae1258d2a30bf024721";

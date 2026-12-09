@@ -110,7 +110,7 @@ def build_upgrade_package(upgrades_dir):
         d.chmod(mod)
 
 
-def setup_mantra_upgrade(tmp_path_factory, chain, port, genesis="genesis"):
+def setup_mantra_upgrade(tmp_path_factory, chain, port, genesis):
     "Start the cosmovisor chain on the upgrade package's `genesis` binary."
     path = tmp_path_factory.mktemp("upgrade")
     upgrades = path / "upgrades"
