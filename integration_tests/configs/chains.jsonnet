@@ -31,6 +31,7 @@
         min_gas_price: '0',
       },
     },
+    staking: {},  // sdk v0.54 has no key rotation fee
   },
   mantrachaind: {
     'account-prefix': 'mantra',
@@ -73,6 +74,12 @@
         min_gas_price: '40000000000',
       },
     },
+    staking: {
+      params: {
+        // sdk v0.55 wants it in the bond denom; its default is "stake"
+        key_rotation_fee: { denom: 'amantra', amount: '1000000' },
+      },
+    },
   },
   simd: {
     'account-prefix': 'cosmos',
@@ -84,5 +91,6 @@
     bank: {},
     evm: {},
     feemarket: {},
+    staking: {},
   },
 }

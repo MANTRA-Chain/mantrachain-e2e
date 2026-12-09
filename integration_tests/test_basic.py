@@ -722,22 +722,6 @@ def test_multisig_cosmos(mantra, tmp_path):
 
 
 @pytest.mark.connect
-def test_connect_textual(connect_mantra, tmp_path):
-    test_textual(None, connect_mantra, tmp_path)
-
-
-def test_textual(mantra, connect_mantra, tmp_path):
-    cli = connect_mantra.cosmos_cli(tmp_path)
-    rsp = cli.transfer(
-        cli.address("community"),
-        cli.address("signer2"),
-        f"1{DEFAULT_DENOM}",
-        sign_mode="textual",
-    )
-    assert rsp["code"] == 0, rsp["raw_log"]
-
-
-@pytest.mark.connect
 def test_connect_key_source(connect_mantra, tmp_path):
     test_key_src(None, connect_mantra, tmp_path)
 

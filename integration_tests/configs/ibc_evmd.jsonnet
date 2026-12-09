@@ -70,6 +70,8 @@ config {
         staking+: {
           params+: {
             bond_denom: evmd_chain.evm_denom,
+            // evmd is on sdk v0.54, which predates the field
+            key_rotation_fee:: super.key_rotation_fee,
           },
         },
       },

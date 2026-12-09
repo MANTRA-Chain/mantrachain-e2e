@@ -24,6 +24,8 @@ ibc {
             max_deposit_period: '8s',
           },
         },
+        // the genesis binary predates the field; the v8.11.0 migration adds it
+        staking+: { params+: { key_rotation_fee:: super.key_rotation_fee } },
       },
     },
   },
