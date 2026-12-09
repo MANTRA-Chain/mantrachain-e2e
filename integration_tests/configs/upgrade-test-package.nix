@@ -3,9 +3,6 @@
   useLiteMode ? false
 }:
 let
-  builder = import ../../nix/mantrachain-builder.nix {
-    inherit (pkgs) lib stdenv buildGo125Module buildGo126Module fetchFromGitHub fetchurl pkgsStatic;
-  };
   # lite mode upgrades into whichever mantrachaind is on PATH, skipping this wrapper
   localMantrachaindWrapper = pkgs.writeShellScriptBin "mantrachaind" ''
     WRAPPER_DIR="$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")"
@@ -24,12 +21,6 @@ let
     exec "$REAL_MANTRACHAIND" "$@"
   '';
   releases = {
-    "v8.5.0-pre.1" = builder {
-      version = "v8.5.0";
-      rev = "68dfcdafdac4c470d48fea7d04864d97887bacf0";
-      hash = "sha256-diXDuC+k0UnVyKPA4TZoj4srQHz1w6+ufNFcPxt9Xjw=";
-      vendorHash = "sha256-v1g7ppxQB0MOIb+nU3HyTtIfZ7EYCVlAIHB2cpIM6Kc=";
-    };
     "v8.7.0-pre.1" = pkgs.callPackage ../../nix/v8.7.0/default.nix { };
     "v8.8.0" = pkgs.callPackage ../../nix/v8.8.0/default.nix { };
     "v8.10.0-pre.1" = if useLiteMode then localMantrachaindWrapper else pkgs.mantrachaind;
