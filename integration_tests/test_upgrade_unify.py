@@ -54,12 +54,14 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipped]
 
 STAKING = "0x0000000000000000000000000000000000000800"
 WAIT_HEIGHT = 16
+# blacklisted in genesis, see cosmovisor.jsonnet
+V8_4_EXPLOITER = "mantra13n9sk3p8x7tpq9adgxvzv9q0qev953mld0hwva"
 
 
 @pytest.fixture(scope="module")
 def custom_mantra(request, tmp_path_factory):
     chain = request.config.getoption("chain_config")
-    yield from setup_mantra_upgrade(tmp_path_factory, chain, 27010)
+    yield from setup_mantra_upgrade(tmp_path_factory, chain, 27010, genesis="v8.4.0")
 
 
 async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
@@ -179,14 +181,15 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     periodic_addr = create_periodic_vesting_acct(cli, tmp_path, coin, from_=community)
 
     # first upgrade, triggered inside withdraw-rewards flow, cb freezes node2 at
-    # its pre-upgrade state as the grpc-only archive node used later
+    # its pre-upgrade state as the grpc-only archive node used later. The
+    # v8.5.0-pre.1 hotfix only runs migrations, so there's no new state to check.
     def cb(cli):
         wait_for_new_blocks(cli, 2)
         stop_height = cli.block_height()
         c.supervisorctl("stop", f"{CHAIN_ID}-node2")
         update_node_cmd(c.base_dir, grpc_cmd, 2, grpc_only=True)
         target_height = stop_height + WAIT_HEIGHT
-        cli = do_upgrade(c, "v8.4.0", target_height)
+        cli = do_upgrade(c, "v8.5.0-pre.1", target_height)
         return cli, target_height
 
     # validator self-delegation needs more than the cli's 200k default
@@ -261,16 +264,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     assert len(get_block_events()) == 0
 
     verify_removed_modules(cli)
-    blacklist = cli.query_blacklist()
-    V8_4_EXPLOITER = "mantra13n9sk3p8x7tpq9adgxvzv9q0qev953mld0hwva"
-    assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.4.0: {blacklist}"
-    verify_v8_4_vesting_disabled(cli)
     verify_provider(cli)
-
-    # v8.5.0-pre.1 is a code-only hotfix (evm atomic-commit patch, migrations
-    # only) -- there is no new on-chain state to assert; do_upgrade itself
-    # proves the chain cosmovisor-upgrades past the height without halting.
-    cli = do_upgrade(c, "v8.5.0-pre.1", cli.block_height() + WAIT_HEIGHT)
 
     # skips v8.6.0-pre.1, which only ran module migrations
     cli = do_upgrade(c, "v8.7.0-pre.1", cli.block_height() + WAIT_HEIGHT)
@@ -400,27 +394,6 @@ def verify_contract_pair(cli, addrs, field, name="signer1"):
         gas=WASM_GAS,
     )
     assert res["code"] == 0, res["raw_log"]
-
-
-def verify_v8_4_vesting_disabled(cli):
-    to_addr = cli.create_account(f"vesting_blocked{int(time.time())}")["address"]
-    try:
-        rsp = json.loads(
-            cli.raw(
-                "tx",
-                "vesting",
-                "create-permanent-locked-account",
-                to_addr,
-                f"1{DEFAULT_DENOM}",
-                "-y",
-                **(cli.get_kwargs_with_gas() | {"from": "community"}),
-            )
-        )
-    except Exception as e:  # CLI may exit non-zero when the ante rejects the tx
-        assert "tx type not allowed" in str(e), e
-        return
-    assert rsp.get("code", 0) != 0, f"vesting creation was not circuit-broken: {rsp}"
-    assert "tx type not allowed" in rsp.get("raw_log", ""), rsp
 
 
 ICA_STORES = ["icahost", "icacontroller"]
