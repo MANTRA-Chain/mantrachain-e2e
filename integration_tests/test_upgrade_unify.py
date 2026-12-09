@@ -273,7 +273,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     assert len(get_block_events()) == 0
 
     verify_removed_modules(cli)
-    verify_provider(cli)
+    opt_in = verify_provider(cli)
     verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
 
     # v8.10.0-pre.1 migrates x/sanction to v2 and removes the ICA module, as
@@ -285,16 +285,20 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     verify_ica_removed(cli, tmp_path)
 
     # v8.11.0 brings sdk v0.54 (auth v6 and feegrant v3 migrations) and the
-    # app-side mempool
+    # app-side mempool, and removes the interchain security provider
     numbered = cli.address("signer2")
     number, _ = account_meta(cli, numbered)
     allowance = grant_expiring_allowance(cli)
+    assert PROVIDER in module_versions(cli)
+    assert_transfer(cli, cli.address("community"), PROVIDER_POOL)  # to sweep
     ensure_comet_mempool_app(c.base_dir)
     cli = do_upgrade(c, "v8.11.0", cli.block_height() + WAIT_HEIGHT)
     assert allowance_granted(c, *allowance[:2]), "expired before the hop"
     verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
     verify_account_numbers(cli, numbered, number)
     await verify_evm_fees(cli, w3)
+    verify_provider_removed(cli, opt_in)
+    verify_staking_drives_valset(cli)
 
     # grpc-only historical queries via the frozen node2 archive (backend for node0)
     grpc_node = 2
@@ -396,6 +400,7 @@ def verify_provider(cli):
 
     wait_for_new_blocks(cli, 1)
     assert cli.provider_consumer_genesis(consumer_id) is not None
+    return rsp["txhash"]
 
 
 def verify_contract_pair(cli, addrs, field, name="signer1"):
@@ -475,14 +480,19 @@ def verify_ica_present(cli):
         store_query(cli, f"/store/{store}/key", b"params")
 
 
-def verify_ica_removed(cli, tmp_path):
-    "The interchain accounts module is gone: stores, version, queries and msgs."
-    assert ICA_MODULE not in module_versions(cli)
-    rsp = abci_query(cli, ICA_HOST_PARAMS)
-    assert rsp["code"] != 0, f"ICA host query still served: {rsp}"
-    for store in ICA_STORES:
+def verify_module_removed(cli, module, query, stores):
+    "The module's version entry, `query` and `stores` are gone."
+    assert module not in module_versions(cli)
+    rsp = abci_query(cli, query)
+    assert rsp["code"] != 0, f"{query} still served: {rsp}"
+    for store in stores:
         rsp = abci_query(cli, f"/store/{store}/key", b"params")
         assert f"no such store: {store}" in rsp["log"], rsp
+
+
+def verify_ica_removed(cli, tmp_path):
+    "The interchain accounts module is gone."
+    verify_module_removed(cli, ICA_MODULE, ICA_HOST_PARAMS, ICA_STORES)
 
     # the ICA msg types still decode, but no handler routes them
     proposal = tmp_path / "ica_proposal.json"
@@ -505,6 +515,49 @@ def verify_ica_removed(cli, tmp_path):
     rsp = cli.submit_gov_proposal(proposal, from_="community", gas=300_000)
     assert rsp["code"] != 0, f"ICA proposal was accepted: {rsp}"
     assert "proposal message not recognized by router" in rsp["raw_log"], rsp
+
+
+PROVIDER = "provider"
+PROVIDER_PARAMS = "/interchain_security.ccv.provider.v1.Query/QueryParams"
+PROVIDER_POOL = module_address("consumer_rewards_pool")
+
+
+def verify_provider_removed(cli, opt_in):
+    "The provider is gone: its msg types still decode, its pool is swept and blocked."
+    verify_module_removed(cli, PROVIDER, PROVIDER_PARAMS, [PROVIDER])
+    msg = cli.query_tx("hash", opt_in)["tx"]["body"]["messages"][0]
+    assert msg["@type"] == "/interchain_security.ccv.provider.v1.MsgOptIn", msg
+    assert cli.balance(PROVIDER_POOL) == 0
+    rsp = cli.transfer(cli.address("community"), PROVIDER_POOL, f"1{DEFAULT_DENOM}")
+    assert "is not allowed to receive funds" in rsp["raw_log"], rsp
+
+
+def voting_powers(cli):
+    "Voting power by consensus pubkey, in CometBFT's validator set and x/staking's."
+    rsp = requests.get(f"{cli.node_rpc_http}/validators", params={"per_page": 100})
+    comet = {
+        v["pub_key"]["value"]: int(v["voting_power"])
+        for v in rsp.json()["result"]["validators"]
+    }
+    staking = {
+        v["consensus_pubkey"]["value"]: int(v["tokens"]) // 10**18
+        for v in cli.validators()
+        if v["status"] == "BOND_STATUS_BONDED"
+    }
+    return comet, staking
+
+
+def verify_staking_drives_valset(cli):
+    "x/staking returns the validator updates, so CometBFT follows a delegation."
+    comet, before = voting_powers(cli)
+    assert comet == before
+    val = cli.validators()[0]
+    amount = f"{3 * 10**18}{DEFAULT_DENOM}"
+    rsp = cli.delegate_amount(val["operator_address"], amount, _from="community")
+    assert rsp["code"] == 0, rsp["raw_log"]
+    wait_for_new_blocks(cli, 3)  # validator updates apply two blocks later
+    comet, after = voting_powers(cli)
+    assert comet == after != before
 
 
 def verify_removed_modules(cli):

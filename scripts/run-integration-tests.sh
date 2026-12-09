@@ -26,8 +26,8 @@ else
 fi
 
 if [[ "$TESTS_TO_RUN" == "all" ]]; then
-  echo "run all local tests (excluding ccv)"
-  args=(-s -vvv -m "not connect" --ignore=test_ccv.py)
+  echo "run all local tests"
+  args=(-s -vvv -m "not connect")
 else
   echo "run tests matching $TESTS_TO_RUN"
   args=(-vv -s -m "$TESTS_TO_RUN")
