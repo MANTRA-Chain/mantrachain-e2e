@@ -893,6 +893,19 @@ def submit_gov_proposal(mantra, tmp_path, messages, event_query_tx=True, **kwarg
     return heights
 
 
+def update_consensus_params(mantra, tmp_path, params, **kwargs):
+    "Pass a gov MsgUpdateParams for x/consensus, from params as queried."
+    params = {k: v for k, v in params.items() if k != "version"}
+    # the query returns the AuthorityParams as "authority", the msg calls it "auth"
+    params["auth"] = params.pop("authority", None)
+    msg = {
+        "@type": "/cosmos.consensus.v1.MsgUpdateParams",
+        "authority": module_address("gov"),
+        **params,
+    }
+    return submit_gov_proposal(mantra, tmp_path, messages=[msg], **kwargs)
+
+
 def create_periodic_vesting_acct(cli, tmp_path, coin, **kwargs):
     start_time = int(time.time())
     periods = tmp_path / "periods.json"

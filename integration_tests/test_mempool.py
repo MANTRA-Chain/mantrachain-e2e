@@ -18,11 +18,10 @@ from .utils import (
     KEYS,
     Greeter,
     broadcast_tx_sync,
-    module_address,
     send_raw_transactions,
     send_txs,
     sign_transaction,
-    submit_gov_proposal,
+    update_consensus_params,
 )
 
 SPAM_TXS = 4
@@ -123,21 +122,7 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
     max_bytes = 131072
     p["block"]["max_bytes"] = max_bytes
     p["evidence"]["max_bytes"] = max_bytes
-    p.pop("version", None)
-    # the query returns the AuthorityParams as "authority", the msg calls it "auth"
-    p["auth"] = p.pop("authority", None)
-    submit_gov_proposal(
-        mantra_mempool,
-        tmp_path,
-        messages=[
-            {
-                "@type": "/cosmos.consensus.v1.MsgUpdateParams",
-                "authority": module_address("gov"),
-                **p,
-            }
-        ],
-        event_query_tx=False,
-    )
+    update_consensus_params(mantra_mempool, tmp_path, p, event_query_tx=False)
     p = cli.get_params("consensus")
     assert int(p["block"]["max_bytes"]) == max_bytes
     sender = ADDRS["community"]
