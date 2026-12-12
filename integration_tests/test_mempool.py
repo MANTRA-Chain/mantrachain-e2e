@@ -1,17 +1,30 @@
+import base64
+import hashlib
+import json
+import math
+from decimal import Decimal
+
 import pytest
-from pystarport.utils import wait_for_new_blocks
+import requests
+from pystarport.utils import wait_for_block, wait_for_new_blocks
 from web3 import Web3
 
 from .network import setup_mantra
 from .utils import (
     ADDRS,
+    DEFAULT_DENOM,
+    DEFAULT_GAS,
     KEYS,
     Greeter,
+    broadcast_tx_sync,
     module_address,
+    retry_on_seq_mismatch,
     send_txs,
     sign_transaction,
     submit_gov_proposal,
 )
+
+SPAM_TXS = 4
 
 
 @pytest.fixture(scope="module")
@@ -146,3 +159,156 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
             sender
         )
         assert orig_nonce + 4 + i == local_nonce
+
+
+def account_number_and_sequence(cli, addr):
+    "the account fields a tx signature commits to"
+    account = cli.account(addr)["account"]
+    while "base_account" in account:
+        account = account["base_account"]
+    if "value" in account:  # legacy amino JSON
+        account = account["value"]
+    # amino JSON omits the zero sequence
+    return int(account["account_number"]), int(account.get("sequence", 0))
+
+
+def fee_gas_price(cli):
+    "the lowest gas price that CheckTx and DeliverTx accept in the next block"
+    params = cli.get_params("feemarket")
+    return max(
+        math.ceil(Decimal(cli.query_base_fee())),
+        math.ceil(Decimal(params.get("min_gas_price", 0))),
+    )
+
+
+def signed_transfer(cli, path, sender, to, amount, price, account_number, sequence):
+    "a bank send signed for a nonce the node has not seen committed yet"
+    unsigned = cli.transfer(
+        sender,
+        to,
+        f"{amount}{DEFAULT_DENOM}",
+        generate_only=True,
+        gas=DEFAULT_GAS,
+        gas_prices=f"{price}{DEFAULT_DENOM}",
+    )
+    path.write_text(json.dumps(unsigned))
+    # --offline keeps the sequence from the flags instead of the committed one
+    signed = json.loads(
+        cli.raw(
+            "tx",
+            "sign",
+            str(path),
+            "--offline",
+            from_=sender,
+            home=cli.data_dir,
+            node=cli.node_rpc,
+            chain_id=cli.chain_id,
+            keyring_backend="test",
+            output="json",
+            account_number=account_number,
+            sequence=sequence,
+        )
+    )
+    signed_path = path.with_suffix(".signed.json")
+    signed_path.write_text(json.dumps(signed))
+    return base64.b64decode(cli.encode_signed_tx(signed_path))
+
+
+def block_txs(cli, height):
+    "tx hashes and their results, in execution order"
+    block = requests.get(
+        f"{cli.node_rpc_http}/block", params={"height": height}
+    ).json()["result"]["block"]
+    results = requests.get(
+        f"{cli.node_rpc_http}/block_results", params={"height": height}
+    ).json()["result"]
+    hashes = [
+        hashlib.sha256(base64.b64decode(raw)).hexdigest().upper()
+        for raw in block["data"]["txs"] or []
+    ]
+    return hashes, results["txs_results"] or []
+
+
+def test_spam_txs_are_left_out_of_the_block(mantra_mempool, tmp_path):
+    """
+    CheckTx ignores the coins a tx's messages spend (cosmos-sdk#4695).
+
+    CheckTx only deducts the fee from its own state, never what message
+    processing would spend. So once one tx drains an account inside a block,
+    CheckTx keeps accepting further txs from it whose fees the account can no
+    longer pay.
+
+    PrepareProposal executes the txs it selects, so it knows what they spend:
+    the spam txs can no longer pay their fee once the drain tx has run and are
+    left out of the proposal, instead of taking block space and failing
+    DeliverTx for lack of funds.
+    """
+    cli = mantra_mempool.cosmos_cli()
+    # a Cosmos tx pays gas * price in full, there is no refund
+    price = fee_gas_price(cli)
+    fee = DEFAULT_GAS * price
+
+    # fund a throwaway account from signer1, which no other test of this module
+    # spends; the node has to pay the fee of each spam tx from its own state
+    cli.create_account("spammer")
+    sender = cli.address("spammer")
+    receiver = cli.address("signer2")
+    fund = (SPAM_TXS + 2) * fee
+    rsp = retry_on_seq_mismatch(
+        cli.transfer, cli.address("signer1"), sender, f"{fund}{DEFAULT_DENOM}"
+    )
+    assert rsp["code"] == 0, rsp["raw_log"]
+
+    # let a block commit, so CheckTx checks against the state read here
+    wait_for_new_blocks(cli, 1, sleep=0.1)
+    balance = cli.balance(sender)
+    assert balance == fund
+    account_number, sequence = account_number_and_sequence(cli, sender)
+    # drain everything but one unit, which cannot pay a fee
+    amount = balance - fee - 1
+    assert amount > 0
+
+    # sign up front, so all the txs reach the mempool within one block time
+    raw_txs = [
+        signed_transfer(
+            cli,
+            tmp_path / f"tx{i}.json",
+            sender,
+            receiver,
+            amount if i == 0 else 1,
+            price,
+            account_number,
+            sequence + i,
+        )
+        for i in range(SPAM_TXS + 1)
+    ]
+
+    start = mantra_mempool.w3.eth.block_number
+    responses = [broadcast_tx_sync(cli, raw_tx) for raw_tx in raw_txs]
+    print(f"fee of one tx: {fee}, balance before: {balance}")
+    for i, rsp in enumerate(responses):
+        print(f"tx{i} CheckTx code: {rsp['code']}")
+        # CheckTx admits the spam txs although only the first one can pay
+        assert rsp["code"] == 0, f"tx{i} rejected by CheckTx: {rsp}"
+
+    hashes = [rsp["hash"] for rsp in responses]
+    # scan every block after the broadcast, so none of them can hide a tx
+    committed = {}
+    for height in range(start + 1, start + 4):
+        wait_for_block(cli, height)
+        block_hashes, results = block_txs(cli, height)
+        for h, result in zip(block_hashes, results):
+            if h in hashes:
+                committed[h] = result
+                print(
+                    f"block {height} tx {h[:8]}: "
+                    f"code {result['code']} {result['log']}"
+                )
+
+    # only the drain tx commits, and it commits on its own
+    assert hashes[0] in committed, "the drain tx was not committed"
+    assert committed[hashes[0]]["code"] == 0, committed[hashes[0]]
+    assert [h for h in hashes if h in committed] == [hashes[0]], committed
+
+    # the drain tx left one unit behind, so no spam tx fee was ever collected
+    assert cli.balance(sender) == 1
