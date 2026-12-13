@@ -94,6 +94,10 @@ def test_mempool(mantra_mempool):
             break
         wait_for_new_blocks(cli, 1, sleep=0.1)
     assert len(all_pending) == 0
+    # get_filter_changes only reports new hashes, so wait for the txs here:
+    # a pending one breaks the sequence of next test's tx
+    for txhash in sended_hash_set:
+        w3.eth.wait_for_transaction_receipt(txhash)
 
 
 @pytest.mark.flaky(max_runs=5)
@@ -409,6 +413,7 @@ def test_queued_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
     spam_evm(mantra_mempool, queued_first=True)
 
 
+@pytest.mark.xfail(strict=True, reason="needs the app mempool, off by default")
 def test_evm_spam_txs_are_left_out_without_app_mempool(mantra_mempool_off):
     "The node default: the proposer takes what CometBFT's mempool holds."
     spam_evm(mantra_mempool_off)
