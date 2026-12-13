@@ -295,7 +295,7 @@ def test_spam_txs_are_left_out_of_the_block(mantra_mempool, tmp_path):
         for i in range(SPAM_TXS + 1)
     ]
 
-    start = mantra_mempool.w3.eth.block_number
+    start = wait_for_new_blocks(cli, 1, sleep=0.1)
     responses = [broadcast_tx_sync(cli, raw_tx) for raw_tx in raw_txs]
     print(f"fee of one tx: {fee}, balance before: {balance}")
     for i, rsp in enumerate(responses):
