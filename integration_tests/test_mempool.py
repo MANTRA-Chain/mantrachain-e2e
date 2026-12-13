@@ -2,15 +2,19 @@ import base64
 import hashlib
 import json
 import math
+from contextlib import suppress
 from decimal import Decimal
 
 import pytest
 import requests
-from pystarport.utils import wait_for_block, wait_for_new_blocks
+from eth_account import Account
+from pystarport.utils import wait_for_block, wait_for_fn, wait_for_new_blocks
 from web3 import Web3
+from web3.exceptions import Web3RPCError
 
 from .network import setup_mantra
 from .utils import (
+    ACCOUNTS,
     ADDRS,
     DEFAULT_DENOM,
     DEFAULT_GAS,
@@ -25,11 +29,19 @@ from .utils import (
 )
 
 SPAM_TXS = 4
+EVM_SPAMMERS = 3
+TRANSFER_GAS = 21_000
+TX_GAS_CAP = 16_777_216  # EIP-7825
 
 
 @pytest.fixture(scope="module")
 def mantra_mempool(request, tmp_path_factory):
     yield from setup_mantra(request, tmp_path_factory, "long_timeout_commit", 26300)
+
+
+@pytest.fixture(scope="module")
+def mantra_mempool_off(request, tmp_path_factory):
+    yield from setup_mantra(request, tmp_path_factory, "mempool_off", 27800)
 
 
 @pytest.mark.flaky(max_runs=5)
@@ -312,3 +324,91 @@ def test_spam_txs_are_left_out_of_the_block(mantra_mempool, tmp_path):
 
     # the drain tx left one unit behind, so no spam tx fee was ever collected
     assert cli.balance(sender) == 1
+
+
+def spam_evm(chain, queued_first=False):
+    """
+    test_spam_txs_are_left_out_of_the_block with EVM txs, from a few accounts
+    whose spam txs declare the rest of the block. queued_first sends those
+    before the drain, behind a nonce gap, and to every node, as such txs are
+    not gossiped.
+    """
+    w3, cli = chain.w3, chain.cosmos_cli()
+    max_gas = int(cli.get_params("consensus")["block"]["max_gas"])
+    price = w3.eth.gas_price
+    funds = max_gas * price + 10**16  # pays the fees of a block of gas
+    drain = funds - TRANSFER_GAS * price
+    n, last = divmod(max_gas - TRANSFER_GAS, TX_GAS_CAP)
+    spam_gas = [TX_GAS_CAP] * n + ([last] if last else [])
+    sink = Account.create().address
+
+    def sign(acct, nonce, to, value, gas):
+        tx = {
+            "chainId": w3.eth.chain_id,
+            "nonce": nonce,
+            "to": to,
+            "value": value,
+            "gas": gas,
+            "gasPrice": price,
+        }
+        return acct.sign_transaction(tx).raw_transaction
+
+    spammers = [Account.create() for _ in range(EVM_SPAMMERS)]
+    funder = ACCOUNTS["signer1"]
+    nonce = w3.eth.get_transaction_count(funder.address)
+    hashes = [
+        w3.eth.send_raw_transaction(
+            sign(funder, nonce + i, acct.address, funds, TRANSFER_GAS)
+        )
+        for i, acct in enumerate(spammers)
+    ]
+    for txhash in hashes:
+        assert w3.eth.wait_for_transaction_receipt(txhash).status == 1
+
+    sets = [
+        (
+            sign(acct, 0, sink, drain, TRANSFER_GAS),
+            [sign(acct, i, acct.address, 0, g) for i, g in enumerate(spam_gas, 1)],
+        )
+        for acct in spammers
+    ]
+    nodes = [w3]
+    if queued_first:
+        nodes = [chain.node_w3(i) for i in range(len(chain.config["validators"]))]
+
+    start = wait_for_new_blocks(cli, 1, sleep=0.1)
+    for drain_tx, spam in sets:
+        if not queued_first:
+            w3.eth.send_raw_transaction(drain_tx)
+        for node in nodes:
+            for raw in spam:
+                with suppress(Web3RPCError):  # a refusal is fine, landing is not
+                    node.eth.send_raw_transaction(raw)
+    if queued_first:
+        for drain_tx, _ in sets:
+            w3.eth.send_raw_transaction(drain_tx)
+
+    wait_for_fn("drains", lambda: w3.eth.get_balance(sink) >= EVM_SPAMMERS * drain)
+    wait_for_new_blocks(cli, 2)
+    failed = [
+        (height, result["log"].strip().splitlines()[-1])
+        for height in range(start + 1, w3.eth.block_number + 1)
+        for result in block_txs(cli, height)[1]
+        if result["code"]
+    ]
+    assert not failed, f"{len(failed)} txs failed in a block, unpaid: {failed[:3]}"
+
+
+def test_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
+    "The EVM mempool counts what an account's pending txs spend."
+    spam_evm(mantra_mempool)
+
+
+def test_queued_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
+    "Spam txs queued behind a nonce gap skip that count."
+    spam_evm(mantra_mempool, queued_first=True)
+
+
+def test_evm_spam_txs_are_left_out_without_app_mempool(mantra_mempool_off):
+    "The node default: the proposer takes what CometBFT's mempool holds."
+    spam_evm(mantra_mempool_off)
