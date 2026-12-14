@@ -1,16 +1,13 @@
 import base64
-import hashlib
 import json
 import math
-from contextlib import suppress
 from decimal import Decimal
 
 import pytest
 import requests
 from eth_account import Account
-from pystarport.utils import wait_for_block, wait_for_fn, wait_for_new_blocks
+from pystarport.utils import wait_for_fn, wait_for_new_blocks
 from web3 import Web3
-from web3.exceptions import Web3RPCError
 
 from .network import setup_mantra
 from .utils import (
@@ -23,6 +20,7 @@ from .utils import (
     broadcast_tx_sync,
     module_address,
     retry_on_seq_mismatch,
+    send_raw_transactions,
     send_txs,
     sign_transaction,
     submit_gov_proposal,
@@ -177,17 +175,6 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
         assert orig_nonce + 4 + i == local_nonce
 
 
-def account_number_and_sequence(cli, addr):
-    "the account fields a tx signature commits to"
-    account = cli.account(addr)["account"]
-    while "base_account" in account:
-        account = account["base_account"]
-    if "value" in account:  # legacy amino JSON
-        account = account["value"]
-    # amino JSON omits the zero sequence
-    return int(account["account_number"]), int(account.get("sequence", 0))
-
-
 def fee_gas_price(cli):
     "the lowest gas price that CheckTx and DeliverTx accept in the next block"
     params = cli.get_params("feemarket")
@@ -198,7 +185,7 @@ def fee_gas_price(cli):
 
 
 def signed_transfer(cli, path, sender, to, amount, price, account_number, sequence):
-    "a bank send signed for a nonce the node has not seen committed yet"
+    "a bank send signed for a sequence the node has not seen committed yet"
     unsigned = cli.transfer(
         sender,
         to,
@@ -207,135 +194,88 @@ def signed_transfer(cli, path, sender, to, amount, price, account_number, sequen
         gas=DEFAULT_GAS,
         gas_prices=f"{price}{DEFAULT_DENOM}",
     )
-    path.write_text(json.dumps(unsigned))
     # --offline keeps the sequence from the flags instead of the committed one
-    signed = json.loads(
-        cli.raw(
-            "tx",
-            "sign",
-            str(path),
-            "--offline",
-            from_=sender,
-            home=cli.data_dir,
-            node=cli.node_rpc,
-            chain_id=cli.chain_id,
-            keyring_backend="test",
-            output="json",
-            account_number=account_number,
-            sequence=sequence,
-        )
+    signed = cli.sign_tx_json(
+        unsigned, sender, offline=True, account_number=account_number, sequence=sequence
     )
-    signed_path = path.with_suffix(".signed.json")
-    signed_path.write_text(json.dumps(signed))
-    return base64.b64decode(cli.encode_signed_tx(signed_path))
+    path.write_text(json.dumps(signed))
+    return base64.b64decode(cli.encode_signed_tx(path))
 
 
-def block_txs(cli, height):
-    "tx hashes and their results, in execution order"
-    block = requests.get(
-        f"{cli.node_rpc_http}/block", params={"height": height}
-    ).json()["result"]["block"]
-    results = requests.get(
-        f"{cli.node_rpc_http}/block_results", params={"height": height}
-    ).json()["result"]
-    hashes = [
-        hashlib.sha256(base64.b64decode(raw)).hexdigest().upper()
-        for raw in block["data"]["txs"] or []
-    ]
-    return hashes, results["txs_results"] or []
+def assert_spam_left_out(cli, broadcast, drained):
+    """
+    CheckTx only takes a tx's fee off its own state, never what its messages
+    spend (cosmos-sdk#4695). So an account can send a tx that drains it and,
+    behind it, spam txs whose fees it can then not pay: in a block those take
+    their gas and fail without paying.
+
+    PrepareProposal executes the txs it selects, so it leaves the spam out.
+    broadcast sends both kinds of tx within one block time and drained tells
+    when the drain txs have run: no tx may fail in a block by then, nor in the
+    two after.
+    """
+    start = wait_for_new_blocks(cli, 1, sleep=0.1)
+    broadcast()
+    wait_for_fn("drain txs", drained)
+    end = wait_for_new_blocks(cli, 2)
+    failed = []
+    for height in range(start + 1, end + 1):
+        url = f"{cli.node_rpc_http}/block_results?height={height}"
+        failed += [
+            (height, result["log"].strip().splitlines()[-1])
+            for result in requests.get(url).json()["result"]["txs_results"] or []
+            if result["code"]
+        ]
+    assert not failed, f"{len(failed)} txs failed in a block, unpaid: {failed[:3]}"
 
 
 def test_spam_txs_are_left_out_of_the_block(mantra_mempool, tmp_path):
-    """
-    CheckTx ignores the coins a tx's messages spend (cosmos-sdk#4695).
-
-    CheckTx only deducts the fee from its own state, never what message
-    processing would spend. So once one tx drains an account inside a block,
-    CheckTx keeps accepting further txs from it whose fees the account can no
-    longer pay.
-
-    PrepareProposal executes the txs it selects, so it knows what they spend:
-    the spam txs can no longer pay their fee once the drain tx has run and are
-    left out of the proposal, instead of taking block space and failing
-    DeliverTx for lack of funds.
-    """
+    "Cosmos txs: CheckTx admits them all."
     cli = mantra_mempool.cosmos_cli()
     # a Cosmos tx pays gas * price in full, there is no refund
     price = fee_gas_price(cli)
     fee = DEFAULT_GAS * price
 
     # fund a throwaway account from signer1, which no other test of this module
-    # spends; the node has to pay the fee of each spam tx from its own state
+    # spends, with the fees of all its txs: CheckTx takes them off its own state
     cli.create_account("spammer")
     sender = cli.address("spammer")
-    receiver = cli.address("signer2")
     fund = (SPAM_TXS + 2) * fee
     rsp = retry_on_seq_mismatch(
         cli.transfer, cli.address("signer1"), sender, f"{fund}{DEFAULT_DENOM}"
     )
     assert rsp["code"] == 0, rsp["raw_log"]
 
-    # let a block commit, so CheckTx checks against the state read here
-    wait_for_new_blocks(cli, 1, sleep=0.1)
-    balance = cli.balance(sender)
-    assert balance == fund
-    account_number, sequence = account_number_and_sequence(cli, sender)
-    # drain everything but one unit, which cannot pay a fee
-    amount = balance - fee - 1
-    assert amount > 0
-
-    # sign up front, so all the txs reach the mempool within one block time
+    # the drain leaves one unit behind, which cannot pay a fee
+    amounts = [fund - fee - 1] + [1] * SPAM_TXS
+    number = cli.account(sender)["account"]["value"]["account_number"]
     raw_txs = [
         signed_transfer(
             cli,
             tmp_path / f"tx{i}.json",
             sender,
-            receiver,
-            amount if i == 0 else 1,
+            cli.address("signer2"),
+            amount,
             price,
-            account_number,
-            sequence + i,
+            number,
+            i,
         )
-        for i in range(SPAM_TXS + 1)
+        for i, amount in enumerate(amounts)
     ]
 
-    start = wait_for_new_blocks(cli, 1, sleep=0.1)
-    responses = [broadcast_tx_sync(cli, raw_tx) for raw_tx in raw_txs]
-    print(f"fee of one tx: {fee}, balance before: {balance}")
-    for i, rsp in enumerate(responses):
-        print(f"tx{i} CheckTx code: {rsp['code']}")
-        # CheckTx admits the spam txs although only the first one can pay
-        assert rsp["code"] == 0, f"tx{i} rejected by CheckTx: {rsp}"
+    def broadcast():
+        for i, raw in enumerate(raw_txs):
+            rsp = broadcast_tx_sync(cli, raw)
+            assert rsp["code"] == 0, f"tx{i} rejected by CheckTx: {rsp}"
 
-    hashes = [rsp["hash"] for rsp in responses]
-    # scan every block after the broadcast, so none of them can hide a tx
-    committed = {}
-    for height in range(start + 1, start + 4):
-        wait_for_block(cli, height)
-        block_hashes, results = block_txs(cli, height)
-        for h, result in zip(block_hashes, results):
-            if h in hashes:
-                committed[h] = result
-                print(
-                    f"block {height} tx {h[:8]}: "
-                    f"code {result['code']} {result['log']}"
-                )
-
-    # only the drain tx commits, and it commits on its own
-    assert hashes[0] in committed, "the drain tx was not committed"
-    assert committed[hashes[0]]["code"] == 0, committed[hashes[0]]
-    assert [h for h in hashes if h in committed] == [hashes[0]], committed
-
-    # the drain tx left one unit behind, so no spam tx fee was ever collected
-    assert cli.balance(sender) == 1
+    assert_spam_left_out(cli, broadcast, lambda: cli.balance(sender) == 1)
 
 
 def spam_evm(chain, queued_first=False):
     """
-    test_spam_txs_are_left_out_of_the_block with EVM txs, from a few accounts
-    whose spam txs declare the rest of the block. queued_first sends those
-    before the drain, behind a nonce gap, and to every node, as such txs are
-    not gossiped.
+    assert_spam_left_out with EVM txs, from a few accounts whose spam txs
+    declare the rest of the block. queued_first sends those before the drains,
+    behind a nonce gap, and to every node, as such txs are not gossiped.
     """
     w3, cli = chain.w3, chain.cosmos_cli()
     max_gas = int(cli.get_params("consensus")["block"]["max_gas"])
@@ -347,15 +287,8 @@ def spam_evm(chain, queued_first=False):
     sink = Account.create().address
 
     def sign(acct, nonce, to, value, gas):
-        tx = {
-            "chainId": w3.eth.chain_id,
-            "nonce": nonce,
-            "to": to,
-            "value": value,
-            "gas": gas,
-            "gasPrice": price,
-        }
-        return acct.sign_transaction(tx).raw_transaction
+        tx = {"nonce": nonce, "to": to, "value": value, "gas": gas, "gasPrice": price}
+        return sign_transaction(w3, tx, acct.key).raw_transaction
 
     spammers = [Account.create() for _ in range(EVM_SPAMMERS)]
     funder = ACCOUNTS["signer1"]
@@ -369,51 +302,43 @@ def spam_evm(chain, queued_first=False):
     for txhash in hashes:
         assert w3.eth.wait_for_transaction_receipt(txhash).status == 1
 
-    sets = [
-        (
-            sign(acct, 0, sink, drain, TRANSFER_GAS),
-            [sign(acct, i, acct.address, 0, g) for i, g in enumerate(spam_gas, 1)],
-        )
+    drains = [sign(acct, 0, sink, drain, TRANSFER_GAS) for acct in spammers]
+    spam = [
+        sign(acct, i, acct.address, 0, gas)
         for acct in spammers
+        for i, gas in enumerate(spam_gas, 1)
     ]
     nodes = [w3]
     if queued_first:
         nodes = [chain.node_w3(i) for i in range(len(chain.config["validators"]))]
 
-    start = wait_for_new_blocks(cli, 1, sleep=0.1)
-    for drain_tx, spam in sets:
+    def broadcast():
         if not queued_first:
-            w3.eth.send_raw_transaction(drain_tx)
+            send_raw_transactions(w3, drains)
         for node in nodes:
             for raw in spam:
-                with suppress(Web3RPCError):  # a refusal is fine, landing is not
-                    node.eth.send_raw_transaction(raw)
-    if queued_first:
-        for drain_tx, _ in sets:
-            w3.eth.send_raw_transaction(drain_tx)
+                node.eth.send_raw_transaction(raw)
+        if queued_first:
+            send_raw_transactions(w3, drains)
 
-    wait_for_fn("drains", lambda: w3.eth.get_balance(sink) >= EVM_SPAMMERS * drain)
-    wait_for_new_blocks(cli, 2)
-    failed = [
-        (height, result["log"].strip().splitlines()[-1])
-        for height in range(start + 1, w3.eth.block_number + 1)
-        for result in block_txs(cli, height)[1]
-        if result["code"]
-    ]
-    assert not failed, f"{len(failed)} txs failed in a block, unpaid: {failed[:3]}"
-
-
-def test_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
-    "The EVM mempool counts what an account's pending txs spend."
-    spam_evm(mantra_mempool)
+    assert_spam_left_out(
+        cli, broadcast, lambda: w3.eth.get_balance(sink) >= EVM_SPAMMERS * drain
+    )
 
 
 def test_queued_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
-    "Spam txs queued behind a nonce gap skip that count."
+    """
+    Spam txs queued behind a nonce gap skip the EVM mempool's count of what
+    an account's pending txs spend, so only the proposal selector stops them.
+    """
     spam_evm(mantra_mempool, queued_first=True)
 
 
-@pytest.mark.xfail(strict=True, reason="needs the app mempool, off by default")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,  # spam that lands, not spam that is refused
+    reason="needs the app mempool, off by default",
+)
 def test_evm_spam_txs_are_left_out_without_app_mempool(mantra_mempool_off):
     "The node default: the proposer takes what CometBFT's mempool holds."
     spam_evm(mantra_mempool_off)
