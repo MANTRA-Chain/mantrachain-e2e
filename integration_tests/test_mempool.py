@@ -212,7 +212,7 @@ def assert_spam_left_out(cli, broadcast, drained):
     PrepareProposal executes the txs it selects, so it leaves the spam out.
     broadcast sends both kinds of tx within one block time and drained tells
     when the drain txs have run: no tx may fail in a block by then, nor in the
-    two after.
+    two after. Returns the last height before the broadcast.
     """
     start = wait_for_new_blocks(cli, 1, sleep=0.1)
     broadcast()
@@ -227,6 +227,7 @@ def assert_spam_left_out(cli, broadcast, drained):
             if result["code"]
         ]
     assert not failed, f"{len(failed)} txs failed in a block, unpaid: {failed[:3]}"
+    return start
 
 
 def test_spam_txs_are_left_out_of_the_block(mantra_mempool, tmp_path):
@@ -274,8 +275,9 @@ def test_spam_txs_are_left_out_of_the_block(mantra_mempool, tmp_path):
 def spam_evm(chain, queued_first=False):
     """
     assert_spam_left_out with EVM txs, from a few accounts whose spam txs
-    declare the rest of the block. queued_first sends those before the drains,
-    behind a nonce gap, and to every node, as such txs are not gossiped.
+    declare the rest of the block, then a tx that must make the next block.
+    queued_first sends the spam before the drains, behind a nonce gap, and to
+    every node, as such txs are not gossiped.
     """
     w3, cli = chain.w3, chain.cosmos_cli()
     max_gas = int(cli.get_params("consensus")["block"]["max_gas"])
@@ -308,6 +310,7 @@ def spam_evm(chain, queued_first=False):
         for acct in spammers
         for i, gas in enumerate(spam_gas, 1)
     ]
+    honest_tx = sign(funder, nonce + EVM_SPAMMERS, funder.address, 0, TRANSFER_GAS)
     nodes = [w3]
     if queued_first:
         nodes = [chain.node_w3(i) for i in range(len(chain.config["validators"]))]
@@ -320,10 +323,13 @@ def spam_evm(chain, queued_first=False):
                 node.eth.send_raw_transaction(raw)
         if queued_first:
             send_raw_transactions(w3, drains)
+        w3.eth.send_raw_transaction(honest_tx)
 
-    assert_spam_left_out(
+    start = assert_spam_left_out(
         cli, broadcast, lambda: w3.eth.get_balance(sink) >= EVM_SPAMMERS * drain
     )
+    landed = w3.eth.wait_for_transaction_receipt(Web3.keccak(honest_tx)).blockNumber
+    assert landed == start + 1, f"honest tx waited {landed - start} blocks"
 
 
 def test_queued_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
@@ -336,9 +342,9 @@ def test_queued_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,  # spam that lands, not spam that is refused
+    raises=AssertionError,  # not a refused send
     reason="needs the app mempool, off by default",
 )
 def test_evm_spam_txs_are_left_out_without_app_mempool(mantra_mempool_off):
-    "The node default: the proposer takes what CometBFT's mempool holds."
+    "The node default: CometBFT fills the block by declared gas, the app can't."
     spam_evm(mantra_mempool_off)
