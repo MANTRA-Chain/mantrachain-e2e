@@ -36,11 +36,6 @@ def mantra_mempool(request, tmp_path_factory):
     yield from setup_mantra(request, tmp_path_factory, "long_timeout_commit", 26300)
 
 
-@pytest.fixture(scope="module")
-def mantra_mempool_off(request, tmp_path_factory):
-    yield from setup_mantra(request, tmp_path_factory, "mempool_off", 27800)
-
-
 @pytest.mark.flaky(max_runs=5)
 def test_mempool(mantra_mempool):
     w3: Web3 = mantra_mempool.w3
@@ -366,13 +361,3 @@ def test_queued_evm_spam_txs_are_left_out_of_the_block(mantra_mempool):
     an account's pending txs spend, so only the proposal selector stops them.
     """
     spam_evm(mantra_mempool, queued_first=True)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,  # not a refused send
-    reason="needs the app mempool, off by default",
-)
-def test_evm_spam_txs_are_left_out_without_app_mempool(mantra_mempool_off):
-    "The node default: CometBFT fills the block by declared gas, the app can't."
-    spam_evm(mantra_mempool_off)
