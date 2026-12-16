@@ -841,7 +841,7 @@ def build_batch_tx(w3, cli, txs, key=KEYS["community"]):
     }, tx_hashes
 
 
-def approve_proposal(n, events, event_query_tx=True, **kwargs):
+def approve_proposal(n, events, **kwargs):
     cli = n.cosmos_cli()
     # get proposal_id
     ev = find_log_event_attrs(
@@ -853,19 +853,20 @@ def approve_proposal(n, events, event_query_tx=True, **kwargs):
         if "staked" not in node:
             continue
         account_name = node.get("name", "validator")
+        # waiting for each vote to commit can outlast the voting period
         rsp = n.cosmos_cli(i).gov_vote(
             account_name,
             proposal_id,
             "yes",
-            event_query_tx=event_query_tx,
+            event_query_tx=False,
             **kwargs,
         )
         assert rsp["code"] == 0, rsp["raw_log"]
-    wait_for_new_blocks(cli, 1)
-    res = cli.query_tally(proposal_id)
-    assert (
-        int(res["yes_count"]) == cli.staking_pool()
-    ), "all validators should have voted yes"
+    wait_for_fn(
+        "all validators to vote yes",
+        lambda: int(cli.query_tally(proposal_id)["yes_count"]) == cli.staking_pool(),
+        interval=0.5,
+    )
     proposal = cli.query_proposal(proposal_id)
     end = isoparse(proposal["voting_end_time"])
     print(f"wait for proposal to be activated after {end}")
@@ -877,7 +878,7 @@ def approve_proposal(n, events, event_query_tx=True, **kwargs):
     return [height_bf, height_af]
 
 
-def submit_gov_proposal(mantra, tmp_path, messages, event_query_tx=True, **kwargs):
+def submit_gov_proposal(mantra, tmp_path, messages, **kwargs):
     proposal = tmp_path / "proposal.json"
     proposal_src = {
         "title": "title",
@@ -888,7 +889,7 @@ def submit_gov_proposal(mantra, tmp_path, messages, event_query_tx=True, **kwarg
     proposal.write_text(json.dumps(proposal_src))
     rsp = mantra.cosmos_cli().submit_gov_proposal(proposal, from_="community", **kwargs)
     assert rsp["code"] == 0, rsp["raw_log"]
-    heights = approve_proposal(mantra, rsp["events"], event_query_tx=event_query_tx)
+    heights = approve_proposal(mantra, rsp["events"])
     print(f"check params have been updated now after {heights}")
     return heights
 
