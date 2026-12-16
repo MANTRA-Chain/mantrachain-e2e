@@ -7,12 +7,22 @@ from pystarport import ports
 from pystarport.utils import wait_for_block, wait_for_new_blocks, wait_for_port
 
 from .network import setup_mantra
-from .utils import CHAIN_ID, DEFAULT_DENOM, update_consensus_params
+from .utils import (
+    CHAIN_ID,
+    DEFAULT_DENOM,
+    eth_to_bech32,
+    multisig_sign_and_broadcast,
+    update_consensus_params,
+)
 
 pytestmark = pytest.mark.slow
 
 ROTATED = 3  # the other three validators keep 3/4 of the power
 ML_DSA_65_SIG_SIZE = 3309
+# PQHD's ML-DSA-65 vector for coin type 60, account 1, index 7:
+# https://github.com/pqdh/pqhd/blob/befdce14cecbb5d485d3239982bfa5b207cdb922/test-vectors/201.json
+PQHD_MNEMONIC = " ".join(["abandon"] * 23 + ["art"])
+PQHD_PUBKEY_SHA256 = "e18897fc498f18b9ceb794f2a7a3b973a15c11875cb1f302defc8ad21b1fe2ca"
 
 
 @pytest.fixture(scope="module")
@@ -92,3 +102,59 @@ def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
     else:
         raise AssertionError(f"{comet['address']} signed no commit with ML-DSA-65")
     assert len(base64.b64decode(sig["signature"])) == ML_DSA_65_SIG_SIZE
+
+
+def test_ml_dsa_account(custom_mantra, tmp_path):
+    "An ML-DSA-65 account, derived with PQHD, signs cosmos txs alone and in a multisig."
+    cli = custom_mantra.cosmos_cli(0)
+    community = cli.address("community")
+
+    def send(sender, *flags, **kwargs):
+        "a bank send to community; returns the line printed after any gas estimate"
+        out = cli.raw(
+            "tx",
+            "bank",
+            "send",
+            sender,
+            community,
+            f"1{DEFAULT_DENOM}",
+            *flags,
+            **(cli.get_kwargs_with_gas() | kwargs),
+        )
+        return out.splitlines()[-1]
+
+    key = cli.create_account(
+        "pq", mnemonic=PQHD_MNEMONIC, key_type="ml_dsa_65", account=1, index=7
+    )
+    # its address is the first 20 bytes of its pubkey's sha256
+    assert key["address"] == eth_to_bech32("0x" + PQHD_PUBKEY_SHA256[:40]), key
+    cli.create_account("preview", key_type="ml_dsa_65", dry_run=True)
+    assert "preview" not in [k["name"] for k in cli.list_accounts()]
+
+    rsp = cli.transfer("community", key["address"], f"{10**18}{DEFAULT_DENOM}")
+    assert rsp["code"] == 0, rsp["raw_log"]
+    # --gas auto covers the ML-DSA-65 signature, before and after the
+    # account's pubkey is stored; with adjustment 1 any key's tx falls about
+    # 900 gas short
+    auto = {"gas": "auto", "gas_adjustment": 1.1}
+    for _ in range(2):
+        rsp = json.loads(send("pq", "-y", **auto))
+        assert rsp["code"] == 0, rsp["raw_log"]
+        rsp = cli.event_query_tx_for(rsp["txhash"])
+        assert rsp["code"] == 0, rsp["raw_log"]
+    acc = cli.account(key["address"])
+    assert "mldsa65" in json.dumps(acc), acc  # its stored pubkey
+    # --dry-run reads no keyring, so only a stored pubkey sizes its estimate
+    estimate = int(send(key["address"], "--dry-run").split()[-1])
+    assert estimate >= int(rsp["gas_used"]), (estimate, rsp["gas_used"])
+
+    cli.make_multisig("pqmulti", "pq", "signer2")
+    multi = cli.address("pqmulti")
+    rsp = cli.transfer("community", multi, f"{10**18}{DEFAULT_DENOM}")
+    assert rsp["code"] == 0, rsp["raw_log"]
+    unsigned = json.loads(send("pqmulti", "--generate-only", **auto))
+    rsp = multisig_sign_and_broadcast(
+        cli, tmp_path, unsigned, "pqmulti", multi, "pq", "signer2"
+    )
+    rsp = cli.event_query_tx_for(rsp["txhash"])
+    assert rsp["code"] == 0, rsp["raw_log"]
