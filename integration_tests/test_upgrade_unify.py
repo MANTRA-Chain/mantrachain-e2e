@@ -530,7 +530,8 @@ def verify_sdk55(cli):
     "sdk v0.55 drops x/params and adds the key rotation fee and ML-DSA-65 sig cost."
     verify_module_removed(cli, PARAMS, PARAMS_QUERY, [PARAMS])
     staking = cli.get_params("staking")
-    fee = {"denom": staking["bond_denom"], "amount": "1000000"}  # sdk default
+    # 1 MANTRA
+    fee = {"denom": staking["bond_denom"], "amount": str(10**18)}
     assert staking["key_rotation_fee"] == fee, staking
     assert cli.get_params("auth")["sig_verify_cost_mldsa65"] == "750"
     # a module account, so blocked
