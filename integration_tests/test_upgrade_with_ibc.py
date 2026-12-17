@@ -1,9 +1,15 @@
 import pytest
+import requests
 
 from .ibc_utils import (
+    LEGACY_RATE_LIMIT_URL,
+    RATE_LIMIT_CHANNEL,
     assert_hermes_transfer,
     assert_ibc_transfer_flow,
     prepare_network,
+    query_rate_limit,
+    query_rate_limits,
+    submit_rate_limit,
 )
 from .network import Mantra
 from .upgrade_utils import (
@@ -14,11 +20,42 @@ from .upgrade_utils import (
 )
 from .utils import (
     CMD,
+    api_url,
+    ensure_comet_mempool_app,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipped]
 
 WAIT_HEIGHT = 16
+MAX_PERCENT_SEND = 30
+MAX_PERCENT_RECV = 50
+
+
+def add_legacy_rate_limit(chain, tmp_path):
+    "Set a limit through ibc-apps' ratelimit.v1 msg, before the swap."
+    submit_rate_limit(
+        chain,
+        tmp_path,
+        "Add",
+        legacy=True,
+        channel_or_client_id=RATE_LIMIT_CHANNEL,
+        max_percent_send=str(MAX_PERCENT_SEND),
+        max_percent_recv=str(MAX_PERCENT_RECV),
+        duration_hours="24",
+    )
+    assert query_rate_limits(chain, LEGACY_RATE_LIMIT_URL)
+
+
+def assert_rate_limit_migrated(chain):
+    "The pre-swap limit survives the move to ibc-go v11's module."
+    limit = query_rate_limit(chain)
+    assert limit["quota"]["max_percent_send"] == str(MAX_PERCENT_SEND), limit
+    assert limit["quota"]["max_percent_recv"] == str(MAX_PERCENT_RECV), limit
+    # ibc-apps' module reported consensus version 1, so the upgrade runs
+    # ibc-go's Migrate1to2 and the module lands on ibc-go's version
+    path = "/cosmos/upgrade/v1beta1/module_versions?module_name=ratelimit"
+    rsp = requests.get(api_url(chain, path)).json()
+    assert rsp.get("module_versions") == [{"name": "ratelimit", "version": "2"}], rsp
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +80,7 @@ def custom_mantra(request, tmp_path_factory):
     remove_upgrades(upgrades)
 
 
-async def test_cosmovisor_upgrade(custom_mantra: Mantra):
+async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     c = custom_mantra
 
     def upgrade(plan):
@@ -51,8 +88,14 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra):
 
     # upgrade mid-flow, so the transfers back exercise a migrated chain
     await assert_ibc_transfer_flow(c, upgrade_cb=lambda: upgrade("v8.8.0"))
-    # v8.10.0-pre.1 removes the ICA module and its IBC routes; transfers still relay
+    add_legacy_rate_limit(c.ibc1, tmp_path)
+    # v8.10.0-pre.1 removes the ICA module and its IBC routes
     upgrade("v8.10.0-pre.1")
+    # v8.11.0 swaps in ibc-go v11's rate limiting and the app-side mempool;
+    # transfers still relay
+    ensure_comet_mempool_app(c.ibc1.base_dir)
+    upgrade("v8.11.0")
+    assert_rate_limit_migrated(c.ibc1)
     cli1, cli2 = c.ibc1.cosmos_cli(), c.ibc2.cosmos_cli()
     assert_hermes_transfer(
         c.hermes,

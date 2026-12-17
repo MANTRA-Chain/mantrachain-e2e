@@ -9,7 +9,7 @@ import web3
 from eth_account import Account
 
 from .network import setup_custom_mantra
-from .utils import ADDRS, KEYS, send_transaction, sign_transaction
+from .utils import ADDRS, KEYS, MEMPOOL_DISABLED, send_transaction, sign_transaction
 
 MATRIX = {
     "indexer-on-mempool-on": 27700,
@@ -19,8 +19,6 @@ MATRIX = {
 }
 PROMPT = 0.5
 CLIENT_TIMEOUT = 70  # past the node's 30s http-timeout
-# without the app-side mempool the node serves queries but rejects submission
-MEMPOOL_DISABLED = "EVM mempool is disabled"
 
 
 @pytest.fixture(scope="module", params=list(MATRIX))

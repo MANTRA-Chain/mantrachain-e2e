@@ -238,7 +238,7 @@ class CosmosCLI(PystarportCosmosCLI):
         b64 = "--b64" if cmd == "raw" else None
         return self._query("wasm", "contract-state", cmd, b64, addr, msg, **kwargs)
 
-    # --- interchain security provider / consumer ---
+    # --- interchain security provider ---
 
     def provider_create_consumer(self, msg, **kwargs):
         return self._tx("provider", "create-consumer", msg, **kwargs)
@@ -252,8 +252,10 @@ class CosmosCLI(PystarportCosmosCLI):
     def provider_consumer_genesis(self, consumer_id, **kwargs):
         return self._query("provider", "consumer-genesis", consumer_id, **kwargs)
 
-    def query_provider_info(self, **kwargs):
-        return self._query("ccvconsumer", "provider-info", **kwargs)
+    # --- staking ---
+
+    def rotate_cons_pubkey(self, pubkey, **kwargs):
+        return self._tx("staking", "rotate-cons-pub-key", pubkey, **kwargs)
 
     # --- distribution / precisebank ---
 

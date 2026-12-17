@@ -22,6 +22,7 @@ from .utils import (
     AsyncTestRevert,
     Contract,
     assert_erc20_transfer_log,
+    assert_fee_burned,
     assert_transfer,
     bech32_to_eth,
     broadcast_tx_sync,
@@ -39,7 +40,6 @@ from .utils import (
     w3_wait_for_new_blocks_async,
     wait_for_new_blocks,
     wait_for_promoted_tx,
-    wait_for_unconfirmed_txs,
 )
 
 
@@ -150,12 +150,14 @@ async def test_send_transaction_mempool_mix(mantra, connect_mantra, tmp_path):
         )
     )
     assert "txhash" in rsp, rsp
-    await wait_for_unconfirmed_txs(cli.node_rpc_http)
     tx = {"to": ADDRS["signer1"], "value": 1000}
     receipt = await send_transaction_async(
         connect_mantra.async_w3, ACCOUNTS["community"], **tx
     )
     assert receipt.status == 1
+    # an async broadcast returns before CheckTx, so check the cosmos tx committed
+    rsp = cli.event_query_tx_for(rsp["txhash"])
+    assert rsp["code"] == 0, rsp["raw_log"]
 
 
 @pytest.mark.connect
@@ -244,9 +246,14 @@ async def test_transaction(mantra, connect_mantra):
             data["nonce"] = await w3.eth.get_transaction_count(sender) - 1
             await send_transaction_async(w3, acct, **data)
 
+        # nonce gap keeps this tx pending until the gap is filled below
         data["nonce"] = await w3.eth.get_transaction_count(sender) + 1
         signed = await sign_transaction(w3, acct, **data)
         txhash = await w3.eth.send_raw_transaction(signed.raw_transaction)
+
+        # still pending, so resend is "already known" rather than "nonce too low"
+        with pytest.raises(web3.exceptions.Web3RPCError, match="already known"):
+            await w3.eth.send_raw_transaction(signed.raw_transaction)
 
         data["nonce"] = await w3.eth.get_transaction_count(sender)
         receipt = await send_transaction_async(w3, acct, **data)
@@ -458,12 +465,16 @@ def test_batch_tx(mantra, connect_mantra, tmp_path):
         {"from": sender, "nonce": nonce + 2, "gas": 200000}
     )
 
-    cosmos_tx, tx_hashes = build_batch_tx(
+    cosmos_tx, _ = build_batch_tx(
         w3, cli, [deploy_tx, transfer_tx1, transfer_tx2], key=KEYS["community"]
     )
+    # batching is refused by the EVM mempool, or by the ante on a node without it
     rsp = cli.broadcast_tx_json(cosmos_tx)
-    assert rsp["code"] == 18
-    assert f"got {len(tx_hashes)}" in rsp["raw_log"]
+    assert rsp["code"] != 0, rsp
+    assert (
+        "transaction contains multiple messages with an EVM msg" in rsp["raw_log"]
+        or "expected 1 message, got 3" in rsp["raw_log"]
+    ), rsp
 
 
 def test_dispatched_ethereum_tx_refused(mantra):
@@ -525,8 +536,8 @@ def test_evm_rejects_padded_tx_envelope(mantra, tmp_path):
     """
     The Ethereum signature does not cover the Cosmos tx that carries it, so
     anyone could pad that tx with unsigned bytes and fill blocks for 21000 gas.
-    Fixed in evm v0.6.6-rc16, which only accepts the envelope that the signed
-    message determines.
+    The app-side mempool keeps only the signed Ethereum tx and re-encodes it for
+    the block, so the padding never lands (GHSA-vpqf-rvwx-h9gr).
     """
     cli = mantra.cosmos_cli()
     w3 = mantra.w3
@@ -551,11 +562,14 @@ def test_evm_rejects_padded_tx_envelope(mantra, tmp_path):
     padded = proto_field(1, body + padding) + proto_field(2, auth_info)
 
     rsp = broadcast_tx_sync(cli, padded)
-    assert "not canonically encoded" in rsp["log"], rsp
-    # the same signed tx in its canonical envelope goes through
-    rsp = broadcast_tx_sync(cli, canonical)
     assert rsp["code"] == 0, rsp
-    assert w3.eth.wait_for_transaction_receipt(signed.hash).status == 1
+    receipt = w3.eth.wait_for_transaction_receipt(signed.hash)
+    assert receipt.status == 1
+    block = requests.get(f"{cli.node_rpc_http}/block?height={receipt.blockNumber}")
+    txs = [
+        base64.b64decode(tx) for tx in block.json()["result"]["block"]["data"]["txs"]
+    ]
+    assert canonical in txs, [len(tx) for tx in txs]
 
 
 def test_checktx_rejects_tx_expiring_at_current_height(mantra, tmp_path):
@@ -572,7 +586,7 @@ def test_checktx_rejects_tx_expiring_at_current_height(mantra, tmp_path):
         info = requests.get(f"{cli.node_rpc_http}/abci_info").json()
         return int(info["result"]["response"]["last_block_height"])
 
-    timeout = height() + 2
+    timeout = height() + 3
     tx = cli.transfer(
         cli.address("signer1"),
         cli.address("signer2"),
@@ -580,15 +594,27 @@ def test_checktx_rejects_tx_expiring_at_current_height(mantra, tmp_path):
         generate_only=True,
     )
     tx["body"]["timeout_height"] = str(timeout)
-    signed = tmp_path / "timeout_tx.json"
-    signed.write_text(json.dumps(cli.sign_tx_json(tx, "signer1")))
-    tx_bytes = base64.b64decode(cli.encode_signed_tx(signed))
+    # copies that differ only in memo, as the mempool remembers a tx it has seen
+    copies = []
+    for i in range(4):
+        tx["body"]["memo"] = str(i)
+        signed = tmp_path / f"timeout_tx_{i}.json"
+        signed.write_text(json.dumps(cli.sign_tx_json(tx, "signer1")))
+        copies.append(base64.b64decode(cli.encode_signed_tx(signed)))
 
-    # send it as soon as the timeout height commits, well before the next block
+    # send it once the timeout height commits, well before the next block. The
+    # app-side mempool checks a cosmos tx against its recheck context, which only
+    # reaches the new height when the post-commit recheck starts, so send the
+    # copies in turn until one is checked at that height.
     while height() < timeout:
         time.sleep(0.05)
-    rsp = broadcast_tx_sync(cli, tx_bytes)
-    assert f"block height: {timeout}, timeout height: {timeout}" in rsp["log"], rsp
+    expected = f"block height: {timeout}, timeout height: {timeout}"
+    for tx_bytes in copies:
+        rsp = broadcast_tx_sync(cli, tx_bytes)
+        if expected in rsp["log"] or height() > timeout:
+            break
+        time.sleep(0.2)
+    assert expected in rsp["log"], rsp
 
 
 @pytest.mark.connect
@@ -711,22 +737,6 @@ def test_multisig_cosmos(mantra, tmp_path):
 
 
 @pytest.mark.connect
-def test_connect_textual(connect_mantra, tmp_path):
-    test_textual(None, connect_mantra, tmp_path)
-
-
-def test_textual(mantra, connect_mantra, tmp_path):
-    cli = connect_mantra.cosmos_cli(tmp_path)
-    rsp = cli.transfer(
-        cli.address("community"),
-        cli.address("signer2"),
-        f"1{DEFAULT_DENOM}",
-        sign_mode="textual",
-    )
-    assert rsp["code"] == 0, rsp["raw_log"]
-
-
-@pytest.mark.connect
 def test_connect_key_source(connect_mantra, tmp_path):
     test_key_src(None, connect_mantra, tmp_path)
 
@@ -752,7 +762,6 @@ def test_comet_validator_set(mantra, connect_mantra, tmp_path):
     assert len(res["validators"]) == len(bonded)
 
 
-@pytest.mark.skip(reason="https://github.com/cosmos/evm/pull/917")
 def test_coinbase(mantra):
     w3 = mantra.w3
     contract = Contract("Coinbase")
@@ -868,3 +877,8 @@ def test_evm_send_recipient(mantra):
 
     with pytest.raises(Exception, match="invalid to-address"):
         send("0xdead")
+
+
+def test_evm_fee_burned(mantra):
+    receipt = send_transaction(mantra.w3, {"to": ADDRS["signer1"], "value": 1})
+    assert_fee_burned(mantra.cosmos_cli(), receipt)

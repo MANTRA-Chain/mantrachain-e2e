@@ -11,10 +11,11 @@ local staked = constant.staked;
 local evm_mempool = import 'evm_mempool.jsonnet';
 
 config {
-  'mantra-canary-net-1'+: ibc_common + evm_mempool(chain) {
+  'mantra-canary-net-1'+: ibc_common {
     key_name: 'signer2',
     'account-prefix': chain['account-prefix'],
   },
+  // replaces the mempool type basic took from CHAIN_CONFIG
   'evm-canary-net-1': basic + ibc_common + evm_mempool(evmd_chain) {
     key_name: 'signer1',
     'account-prefix': evmd_chain['account-prefix'],
@@ -69,6 +70,8 @@ config {
         staking+: {
           params+: {
             bond_denom: evmd_chain.evm_denom,
+            // evmd is on sdk v0.54, which predates the field
+            key_rotation_fee:: super.key_rotation_fee,
           },
         },
       },

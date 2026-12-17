@@ -15,7 +15,6 @@ from .utils import (
     grpc_eth_call,
 )
 
-pytest.skip("wait next bump deps", allow_module_level=True)
 pytestmark = pytest.mark.asyncio
 
 
