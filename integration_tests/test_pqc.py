@@ -225,8 +225,11 @@ class TestIBC:
         relay_both_ways()
 
         # a new client, connection and channel, made from ML-DSA-65 headers, with
-        # the relayer stopped: it signs with the same keys
+        # the relayer stopped: it signs with the same keys, so its last txs must
+        # commit first, or hermes reuses their sequence
         ibc.ibc1.supervisorctl("stop", "relayer-demo")
+        for cli in (cli1, cli2):
+            wait_for_new_blocks(cli, 2)
         hermes_cmd(
             ibc.hermes,
             "create",
