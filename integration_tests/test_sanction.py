@@ -60,6 +60,9 @@ def assert_never_mined(mantra, txhash):
     wait_for_block(cli, cli.block_height() + 3)
     with pytest.raises(web3.exceptions.TransactionNotFound):
         mantra.w3.eth.get_transaction_receipt(txhash)
+    # dropped, not just pending
+    with pytest.raises(web3.exceptions.TransactionNotFound):
+        mantra.w3.eth.get_transaction(txhash)
 
 
 def test_blacklist(mantra, tmp_path):

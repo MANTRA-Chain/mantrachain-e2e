@@ -290,6 +290,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     number, _ = account_meta(cli, numbered)
     allowance = grant_expiring_allowance(cli)
     assert {PROVIDER, PARAMS} <= module_versions(cli)
+    store_query(cli, PARAMS_QUERY, b"")  # served until the hop
     assert_transfer(cli, cli.address("community"), PROVIDER_POOL)  # to sweep
     ensure_comet_mempool_app(c.base_dir)
     cli = do_upgrade(c, "v8.11.0", cli.block_height() + WAIT_HEIGHT)
@@ -522,7 +523,7 @@ PROVIDER = "provider"
 PROVIDER_PARAMS = "/interchain_security.ccv.provider.v1.Query/QueryParams"
 PROVIDER_POOL = module_address("consumer_rewards_pool")
 PARAMS = "params"
-PARAMS_QUERY = "/cosmos.params.v1beta1.Query/Params"
+PARAMS_QUERY = "/cosmos.params.v1beta1.Query/Subspaces"
 KEY_ROTATION_POOL = module_address("key_rotation_fee_pool")
 
 

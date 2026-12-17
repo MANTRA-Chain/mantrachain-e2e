@@ -15,9 +15,9 @@ in
 builder {
   version = "v8.11.0";
   owner = "MANTRA-Chain";
-  rev = "9e9d0f4b91c7003ed0fa0e54b0fb945610d6247b";
-  hash = "sha256-i+OVNE0YSmNEGfru4yy9+T3a/sbxio2sPOkCJCU4Fuk=";
-  vendorHash = "sha256-J6ZzJ7CDAwpvjJnQJddPc6OEIGHAx++xPbji/8hYzWA=";
+  rev = "92d226710bfff942efd9834ee72864234d9c329b";
+  hash = "sha256-N2Zs7Sp5+qJ+KRWIFh3UpuR6U1o3tyT78zOmP0ckxFw=";
+  vendorHash = "sha256-9X5Ojt4zgyIRovddrU8s9pjwlQo8VXABUYk9aTsFnlI=";
   wasmvmVersion = "v3.0.10";
   goVersion = "1.26";
 }

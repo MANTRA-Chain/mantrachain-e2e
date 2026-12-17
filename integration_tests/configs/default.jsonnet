@@ -194,11 +194,7 @@ local coin_type = if std.objectHas(chain, 'coin-type') && chain['coin-type'] != 
             symbol: 'ATOKEN',
           }],
         },
-      } + (
-        if std.objectHas(chain, 'anchoring') then {
-          anchoring: chain.anchoring,
-        } else {}
-      ),
+      },
     },
   },
 }

@@ -479,9 +479,6 @@ def build_contract(
         "--no-cbor-metadata",
         "--base-path",
         str(contracts_dir),
-        # The contracts submodule sits outside base-path; remappings.txt points at it.
-        "--include-path",
-        str(base_dir.parent),
         *(contracts_dir / "remappings.txt").read_text().split(),
     ]
     print(*cmd)
@@ -848,6 +845,7 @@ def approve_proposal(n, events, **kwargs):
         events, "submit_proposal", lambda attrs: "proposal_id" in attrs
     )
     proposal_id = ev["proposal_id"]
+    voters = []
     for i, node in enumerate(n.config["validators"]):
         # skip fullnodes
         if "staked" not in node:
@@ -862,9 +860,16 @@ def approve_proposal(n, events, **kwargs):
             **kwargs,
         )
         assert rsp["code"] == 0, rsp["raw_log"]
+        voters.append(n.cosmos_cli(i).address(account_name, bech="val"))
+    # not the whole bonded pool: a validator that joined later doesn't vote
+    yes = sum(
+        int(v["tokens"])
+        for v in map(cli.validator, voters)
+        if v["status"] == "BOND_STATUS_BONDED"
+    )
     wait_for_fn(
         "all validators to vote yes",
-        lambda: int(cli.query_tally(proposal_id)["yes_count"]) == cli.staking_pool(),
+        lambda: int(cli.query_tally(proposal_id)["yes_count"]) == yes,
         interval=0.5,
     )
     proposal = cli.query_proposal(proposal_id)

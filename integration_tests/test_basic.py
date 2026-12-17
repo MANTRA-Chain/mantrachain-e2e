@@ -150,12 +150,14 @@ async def test_send_transaction_mempool_mix(mantra, connect_mantra, tmp_path):
         )
     )
     assert "txhash" in rsp, rsp
-    assert rsp.get("code", 0) == 0, rsp
     tx = {"to": ADDRS["signer1"], "value": 1000}
     receipt = await send_transaction_async(
         connect_mantra.async_w3, ACCOUNTS["community"], **tx
     )
     assert receipt.status == 1
+    # an async broadcast returns before CheckTx, so check the cosmos tx committed
+    rsp = cli.event_query_tx_for(rsp["txhash"])
+    assert rsp["code"] == 0, rsp["raw_log"]
 
 
 @pytest.mark.connect
@@ -466,9 +468,13 @@ def test_batch_tx(mantra, connect_mantra, tmp_path):
     cosmos_tx, _ = build_batch_tx(
         w3, cli, [deploy_tx, transfer_tx1, transfer_tx2], key=KEYS["community"]
     )
-    # batching is rejected; evm v0.7 no longer pins the code or the "got N" log
+    # batching is refused by the EVM mempool, or by the ante on a node without it
     rsp = cli.broadcast_tx_json(cosmos_tx)
     assert rsp["code"] != 0, rsp
+    assert (
+        "transaction contains multiple messages with an EVM msg" in rsp["raw_log"]
+        or "expected 1 message, got 3" in rsp["raw_log"]
+    ), rsp
 
 
 def test_dispatched_ethereum_tx_refused(mantra):
@@ -580,7 +586,7 @@ def test_checktx_rejects_tx_expiring_at_current_height(mantra, tmp_path):
         info = requests.get(f"{cli.node_rpc_http}/abci_info").json()
         return int(info["result"]["response"]["last_block_height"])
 
-    timeout = height() + 2
+    timeout = height() + 3
     tx = cli.transfer(
         cli.address("signer1"),
         cli.address("signer2"),
@@ -588,18 +594,27 @@ def test_checktx_rejects_tx_expiring_at_current_height(mantra, tmp_path):
         generate_only=True,
     )
     tx["body"]["timeout_height"] = str(timeout)
-    signed = tmp_path / "timeout_tx.json"
-    signed.write_text(json.dumps(cli.sign_tx_json(tx, "signer1")))
-    tx_bytes = base64.b64decode(cli.encode_signed_tx(signed))
+    # copies that differ only in memo, as the mempool remembers a tx it has seen
+    copies = []
+    for i in range(4):
+        tx["body"]["memo"] = str(i)
+        signed = tmp_path / f"timeout_tx_{i}.json"
+        signed.write_text(json.dumps(cli.sign_tx_json(tx, "signer1")))
+        copies.append(base64.b64decode(cli.encode_signed_tx(signed)))
 
     # send it once the timeout height commits, well before the next block. The
     # app-side mempool checks a cosmos tx against its recheck context, which only
-    # reaches the new height when the post-commit recheck starts, so give it that.
+    # reaches the new height when the post-commit recheck starts, so send the
+    # copies in turn until one is checked at that height.
     while height() < timeout:
         time.sleep(0.05)
-    time.sleep(0.3)
-    rsp = broadcast_tx_sync(cli, tx_bytes)
-    assert f"block height: {timeout}, timeout height: {timeout}" in rsp["log"], rsp
+    expected = f"block height: {timeout}, timeout height: {timeout}"
+    for tx_bytes in copies:
+        rsp = broadcast_tx_sync(cli, tx_bytes)
+        if expected in rsp["log"] or height() > timeout:
+            break
+        time.sleep(0.2)
+    assert expected in rsp["log"], rsp
 
 
 @pytest.mark.connect

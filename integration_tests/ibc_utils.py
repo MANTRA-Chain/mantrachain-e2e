@@ -102,41 +102,6 @@ def call_hermes_cmd(hermes, b_chain):
     add_key(hermes, b_chain, "SIGNER2_MNEMONIC", "signer2")
 
 
-def create_connection(hermes, chain_id):
-    client_id = "07-tendermint-0"
-    hermes_cmd(
-        hermes,
-        "create",
-        "connection",
-        "--a-chain",
-        chain_id,
-        "--a-client",
-        client_id,
-        "--b-client",
-        client_id,
-    )
-
-
-def create_channel(hermes, chain_id, a_port, b_port):
-    hermes_cmd(
-        hermes,
-        "create",
-        "channel",
-        "--a-chain",
-        chain_id,
-        "--a-port",
-        a_port,
-        "--b-port",
-        b_port,
-        "--order",
-        "ordered",
-        "--channel-version",
-        "1",
-        "--a-connection",
-        "connection-0",
-    )
-
-
 def prepare_network(
     tmp_path,
     name,
@@ -303,10 +268,6 @@ def submit_rate_limit(chain, tmp_path, kind, **fields):
     "Pass a gov proposal carrying one rate-limiting msg."
     # the default 200k gas falls just short of the proposal's deposit write
     submit_gov_proposal(chain, tmp_path, [rate_limit_msg(kind, **fields)], gas=300000)
-
-
-def remove_rate_limit(chain, tmp_path, channel=RATE_LIMIT_CHANNEL):
-    submit_rate_limit(chain, tmp_path, "Remove", channel_or_client_id=channel)
 
 
 def query_rate_limit(chain, denom=DEFAULT_DENOM, channel=RATE_LIMIT_CHANNEL):
