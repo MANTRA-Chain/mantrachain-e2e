@@ -252,6 +252,11 @@ class CosmosCLI(PystarportCosmosCLI):
     def provider_consumer_genesis(self, consumer_id, **kwargs):
         return self._query("provider", "consumer-genesis", consumer_id, **kwargs)
 
+    # --- staking ---
+
+    def rotate_cons_pubkey(self, pubkey, **kwargs):
+        return self._tx("staking", "rotate-cons-pub-key", pubkey, **kwargs)
+
     # --- distribution / precisebank ---
 
     def query_delegator_starting_info(self, delegator, validator, **kwargs):

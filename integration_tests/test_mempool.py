@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 import requests
 from eth_account import Account
-from pystarport.utils import wait_for_fn, wait_for_new_blocks
+from pystarport.utils import w3_wait_for_new_blocks, wait_for_fn, wait_for_new_blocks
 from web3 import Web3
 
 from .network import setup_mantra
@@ -18,11 +18,10 @@ from .utils import (
     KEYS,
     Greeter,
     broadcast_tx_sync,
-    module_address,
     send_raw_transactions,
     send_txs,
     sign_transaction,
-    submit_gov_proposal,
+    update_consensus_params,
 )
 
 SPAM_TXS = 4
@@ -123,21 +122,7 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
     max_bytes = 131072
     p["block"]["max_bytes"] = max_bytes
     p["evidence"]["max_bytes"] = max_bytes
-    p.pop("version", None)
-    # the query returns the AuthorityParams as "authority", the msg calls it "auth"
-    p["auth"] = p.pop("authority", None)
-    submit_gov_proposal(
-        mantra_mempool,
-        tmp_path,
-        messages=[
-            {
-                "@type": "/cosmos.consensus.v1.MsgUpdateParams",
-                "authority": module_address("gov"),
-                **p,
-            }
-        ],
-        event_query_tx=False,
-    )
+    update_consensus_params(mantra_mempool, tmp_path, p)
     p = cli.get_params("consensus")
     assert int(p["block"]["max_bytes"]) == max_bytes
     sender = ADDRS["community"]
@@ -145,12 +130,16 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
     height = w3.eth.get_block_number()
     local_nonce = orig_nonce
     tx_bytes = max_bytes // 2 + 1  # can only include one tx at a time
+    # priced once: json-rpc prices from the latest block's receipts, which it
+    # can't find until that block's txs are indexed
+    gas_price = w3.eth.gas_price
 
     def send_with_nonce(nonce):
         tx = {
             "to": ADDRS["signer1"],
             "value": 1,
             "gas": 4121000,
+            "gasPrice": gas_price,
             "data": "0x" + "00" * tx_bytes,
             "nonce": nonce,
         }
@@ -163,7 +152,10 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
         print(f"txhash: {txhash.hex()}")
         local_nonce += 1
 
-    new_height = wait_for_new_blocks(cli, 1, sleep=0.1)
+    # json-rpc serves the app's height, which the node's status runs ahead of
+    # until the block commits
+    w3_wait_for_new_blocks(w3, 1, sleep=0.1)
+    new_height = w3.eth.block_number
     assert orig_nonce + (new_height - height) == w3.eth.get_transaction_count(sender)
     assert orig_nonce + 3 == local_nonce
 
@@ -173,7 +165,8 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
         print(f"txhash: {txhash.hex()}")
         local_nonce += 1
 
-        new_height = wait_for_new_blocks(cli, 1, sleep=0.1)
+        w3_wait_for_new_blocks(w3, 1, sleep=0.1)
+        new_height = w3.eth.block_number
         assert orig_nonce + (new_height - height) == w3.eth.get_transaction_count(
             sender
         )

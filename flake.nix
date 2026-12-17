@@ -11,13 +11,13 @@
     let
       overlays =
         [
-          # mantrachain's go.mod wants go >= 1.26.10; this nixpkgs has 1.26.0
+          # mantrachain's go.mod wants go >= 1.26.12; this nixpkgs has 1.26.0
           (_: pkgs: {
             go_1_26 = pkgs.go_1_26.overrideAttrs (_: rec {
-              version = "1.26.10";
+              version = "1.26.12";
               src = pkgs.fetchurl {
                 url = "https://go.dev/dl/go${version}.src.tar.gz";
-                hash = "sha256-/WPog7ovK/ypPBZGsx6+9j4rHk0rMXyXidl2po2B828=";
+                hash = "sha256-e6hJwtfQxIXHm+RGcKNpMQbmwWrbNz2NUPkvW9EAPAE=";
               };
             });
           })

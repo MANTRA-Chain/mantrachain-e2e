@@ -284,12 +284,12 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.10.0-pre.1: {blacklist}"
     verify_ica_removed(cli, tmp_path)
 
-    # v8.11.0 brings sdk v0.54 (auth v6 and feegrant v3 migrations) and the
-    # app-side mempool, and removes the interchain security provider
+    # v8.11.0 brings sdk v0.55 and the app-side mempool, and removes the
+    # interchain security provider
     numbered = cli.address("signer2")
     number, _ = account_meta(cli, numbered)
     allowance = grant_expiring_allowance(cli)
-    assert PROVIDER in module_versions(cli)
+    assert {PROVIDER, PARAMS} <= module_versions(cli)
     assert_transfer(cli, cli.address("community"), PROVIDER_POOL)  # to sweep
     ensure_comet_mempool_app(c.base_dir)
     cli = do_upgrade(c, "v8.11.0", cli.block_height() + WAIT_HEIGHT)
@@ -298,6 +298,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     verify_account_numbers(cli, numbered, number)
     await verify_evm_fees(cli, w3)
     verify_provider_removed(cli, opt_in)
+    verify_sdk55(cli)
     verify_staking_drives_valset(cli)
 
     # grpc-only historical queries via the frozen node2 archive (backend for node0)
@@ -520,6 +521,22 @@ def verify_ica_removed(cli, tmp_path):
 PROVIDER = "provider"
 PROVIDER_PARAMS = "/interchain_security.ccv.provider.v1.Query/QueryParams"
 PROVIDER_POOL = module_address("consumer_rewards_pool")
+PARAMS = "params"
+PARAMS_QUERY = "/cosmos.params.v1beta1.Query/Params"
+KEY_ROTATION_POOL = module_address("key_rotation_fee_pool")
+
+
+def verify_sdk55(cli):
+    "sdk v0.55 drops x/params and adds the key rotation fee and ML-DSA-65 sig cost."
+    verify_module_removed(cli, PARAMS, PARAMS_QUERY, [PARAMS])
+    staking = cli.get_params("staking")
+    # 1 MANTRA
+    fee = {"denom": staking["bond_denom"], "amount": str(10**18)}
+    assert staking["key_rotation_fee"] == fee, staking
+    assert cli.get_params("auth")["sig_verify_cost_mldsa65"] == "750"
+    # a module account, so blocked
+    rsp = cli.transfer(cli.address("community"), KEY_ROTATION_POOL, f"1{DEFAULT_DENOM}")
+    assert "is not allowed to receive funds" in rsp["raw_log"], rsp
 
 
 def verify_provider_removed(cli, opt_in):

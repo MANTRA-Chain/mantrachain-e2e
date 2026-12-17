@@ -170,8 +170,8 @@ local coin_type = if std.objectHas(chain, 'coin-type') && chain['coin-type'] != 
             mint_denom: chain.evm_denom,
           },
         },
-        staking: {
-          params: {
+        staking: chain.staking {
+          params+: {
             bond_denom: chain.evm_denom,
             unbonding_time: '10s',
           },
