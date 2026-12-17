@@ -762,7 +762,6 @@ def test_comet_validator_set(mantra, connect_mantra, tmp_path):
     assert len(res["validators"]) == len(bonded)
 
 
-@pytest.mark.skip(reason="https://github.com/cosmos/evm/pull/917")
 def test_coinbase(mantra):
     w3 = mantra.w3
     contract = Contract("Coinbase")

@@ -480,9 +480,12 @@ class TestConsensusKey:
 
         w3, txs = c.w3, []
         nonce = w3.eth.get_transaction_count(ADDRS["community"])
+        # fees set upfront: filling them reads the latest block, which JSON-RPC
+        # fails to serve until the tx indexer catches up with it
+        fees = {"gas": 21000, "gasPrice": 2 * w3.eth.gas_price}
         while w3.eth.block_number < apply:
             tx = {"to": ADDRS["signer1"], "value": 1, "nonce": nonce + len(txs)}
-            raw = sign_transaction(w3, tx).raw_transaction
+            raw = sign_transaction(w3, tx | fees).raw_transaction
             txs.append(w3.eth.send_raw_transaction(raw))
             time.sleep(0.2)
         receipts = [w3.eth.wait_for_transaction_receipt(tx, timeout=30) for tx in txs]

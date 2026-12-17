@@ -5,8 +5,6 @@ from .network import Geth
 from .utils import ACCOUNTS, ADDRS, KEYS
 from .utils import send_transaction as send_transaction_sync
 
-pytest.skip("https://github.com/cosmos/evm/issues/493", allow_module_level=True)
-
 
 @pytest.fixture(scope="module", params=["mantra", "geth"])
 def cluster(request, mantra, geth):
@@ -62,7 +60,10 @@ async def test_eoa(cluster):
     if isinstance(cluster, Geth):
         send_transaction_sync(cluster.w3, data, key=key, check=False)
     else:
-        with pytest.raises(web3.exceptions.Web3RPCError, match="invalid sequence"):
+        with pytest.raises(
+            web3.exceptions.Web3RPCError,
+            match="gapped-nonce tx from delegated accounts",
+        ):
             send_transaction_sync(cluster.w3, data, key=key, check=False)
 
     # clear code
