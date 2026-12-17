@@ -3,15 +3,22 @@ import json
 
 import pytest
 import requests
+from dateutil.parser import isoparse
 from pystarport import cluster, ports
 from pystarport.utils import (
     wait_for_block,
+    wait_for_block_time,
     wait_for_fn,
     wait_for_new_blocks,
     wait_for_port,
 )
 
 from .network import setup_mantra
+from .slashing_utils import (
+    JAILED_NODE_INDEX,
+    JAILED_NODE_NAME,
+    jail_target_and_assert_slashed,
+)
 from .utils import (
     CHAIN_ID,
     CMD,
@@ -46,6 +53,11 @@ TYPED_DATA = {
 @pytest.fixture(scope="module")
 def custom_mantra(request, tmp_path_factory):
     yield from setup_mantra(request, tmp_path_factory, "pqc", 27800)
+
+
+@pytest.fixture(scope="module")
+def slashing_mantra(request, tmp_path_factory):
+    yield from setup_mantra(request, tmp_path_factory, "slashing", 28100)
 
 
 def new_ml_dsa_key(cli, home):
@@ -88,7 +100,8 @@ def allow_ml_dsa(chain, tmp_path):
 def rotate_to_ml_dsa(chain, i, home):
     "Rotate validator i to a new ML-DSA-65 consensus key under home."
     cli, cli0 = chain.cosmos_cli(i), chain.cosmos_cli()
-    rsp = rotate(cli, new_ml_dsa_key(cli, home))
+    pubkey = new_ml_dsa_key(cli, home)
+    rsp = rotate(cli, pubkey)
     assert rsp["code"] == 0, rsp["raw_log"]
     # the new key signs from apply_height on, which the rest of three equal
     # validators can't reach alone
@@ -96,6 +109,30 @@ def rotate_to_ml_dsa(chain, i, home):
     wait_for_block(cli0, apply - 1)
     use_consensus_key(chain, i, home)
     wait_for_new_blocks(cli0, 1)
+    return pubkey
+
+
+def comet_validator(cli, pubkey):
+    "The CometBFT validator with pubkey, once in the set."
+
+    def find():
+        validators = comet_get(cli, "validators")["validators"]
+        return next(
+            (v for v in validators if v["pub_key"]["value"] == pubkey["key"]), None
+        )
+
+    return wait_for_fn("the validator in CometBFT's set", find)
+
+
+def add_node(chain, home, moniker):
+    "Start a new node signing with the consensus key under home."
+    clustercli = cluster.ClusterCLI(chain.base_dir.parent, cmd=CMD, chain_id=CHAIN_ID)
+    i = clustercli.create_node(moniker=moniker)
+    key = "config/priv_validator_key.json"
+    (clustercli.home(i) / key).write_text((home / key).read_text())
+    edit_app_cfg(clustercli, i)
+    clustercli.supervisor.startProcess(f"{CHAIN_ID}-node{i}")
+    return clustercli.cosmos_cli(i)
 
 
 def assert_signs_with_ml_dsa(cli, address):
@@ -138,8 +175,7 @@ def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
     # staking and cometbft switch to the new key two blocks after the rotation
     wait_for_block(cli, int(rotation["apply_height"]))
     assert cli.validator(val)["consensus_pubkey"]["value"] == pubkey["key"]
-    validators = comet_get(cli, "validators")["validators"]
-    comet = next(v for v in validators if v["pub_key"]["value"] == pubkey["key"])
+    comet = comet_validator(cli, pubkey)
     assert "MlDsa65" in comet["pub_key"]["type"], comet
 
     # the node signs with the new key once it restarts with it
@@ -149,40 +185,53 @@ def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
 
 
 def test_join_ml_dsa_validator(custom_mantra, tmp_path):
-    "A new validator joins with an ML-DSA-65 consensus key and signs blocks."
+    "A validator joins with ML-DSA-65 consensus and operator keys, and signs blocks."
     c, cli0 = custom_mantra, custom_mantra.cosmos_cli()
     allow_ml_dsa(c, tmp_path)
-    clustercli = cluster.ClusterCLI(c.base_dir.parent, cmd=CMD, chain_id=CHAIN_ID)
-    i = clustercli.create_node(moniker="ml-dsa")
-    cli = clustercli.cosmos_cli(i)
-    pubkey = new_ml_dsa_key(cli, tmp_path / "pq")
-    key = "config/priv_validator_key.json"
-    (clustercli.home(i) / key).write_text((tmp_path / "pq" / key).read_text())
+    pubkey = new_ml_dsa_key(cli0, tmp_path / "pq")
+    cli = add_node(c, tmp_path / "pq", "ml-dsa")
+    cli.delete_account("validator")
+    operator = cli.create_account("validator", key_type="ml_dsa_65")["address"]
     staked = 10**19
-    rsp = cli0.transfer(
-        "community", cli.address("validator"), f"{2 * staked}{DEFAULT_DENOM}"
-    )
+    rsp = cli0.transfer("community", operator, f"{2 * staked}{DEFAULT_DENOM}")
     assert rsp["code"] == 0, rsp["raw_log"]
-    edit_app_cfg(clustercli, i)
-    clustercli.supervisor.startProcess(f"{CHAIN_ID}-node{i}")
     wait_for_block(cli, cli0.block_height() + 1)
 
-    rsp = cli.create_validator(
-        f"{staked}{DEFAULT_DENOM}",
-        {"moniker": "ml-dsa", "pubkey": pubkey},
-        gas_prices=DEFAULT_GAS_PRICE,
-        gas=600_000,
-    )
+    gas = {"gas_prices": DEFAULT_GAS_PRICE, "gas": 800_000}
+    amount = f"{staked}{DEFAULT_DENOM}"
+    rsp = cli.create_validator(amount, {"moniker": "ml-dsa", "pubkey": pubkey}, **gas)
     assert rsp["code"] == 0, rsp["raw_log"]
+    rsp = cli.edit_validator(new_moniker="ml-dsa operator", **gas)
+    assert rsp["code"] == 0, rsp["raw_log"]
+    val = cli.address("validator", bech="val")
+    rsp = cli.withdraw_rewards(val, from_="validator", **gas)
+    assert rsp["code"] == 0, rsp["raw_log"]
+    assert cli0.validator(val)["description"]["moniker"] == "ml-dsa operator"
+    assert_signs_with_ml_dsa(cli0, comet_validator(cli0, pubkey)["address"])
 
-    def joined():
-        validators = comet_get(cli0, "validators")["validators"]
-        return next(
-            (v for v in validators if v["pub_key"]["value"] == pubkey["key"]), None
-        )
 
-    comet = wait_for_fn("the ML-DSA-65 validator in CometBFT's set", joined)
-    assert_signs_with_ml_dsa(cli0, comet["address"])
+def test_slash_ml_dsa_validator(slashing_mantra, tmp_path):
+    "An ML-DSA-65 validator is slashed for downtime, unjails, then double-signs."
+    c, cli0 = slashing_mantra, slashing_mantra.cosmos_cli()
+    allow_ml_dsa(c, tmp_path)
+    pubkey = rotate_to_ml_dsa(c, JAILED_NODE_INDEX, tmp_path / "pq")
+    cli = c.cosmos_cli(JAILED_NODE_INDEX)
+
+    def signing_info():
+        args = ("q", "slashing", "signing-info", json.dumps(pubkey))
+        return json.loads(cli0.raw(*args, **cli0.get_base_kwargs()))["val_signing_info"]
+
+    jail_target_and_assert_slashed(c, cli0, cli.address("validator", bech="val"))
+    c.supervisorctl("start", JAILED_NODE_NAME)
+    wait_for_port(ports.rpc_port(c.base_port(JAILED_NODE_INDEX)))
+    wait_for_block_time(cli0, isoparse(signing_info()["jailed_until"]))
+    rsp = cli.unjail("validator", gas_prices=DEFAULT_GAS_PRICE)
+    assert rsp["code"] == 0, rsp["raw_log"]
+    assert_signs_with_ml_dsa(cli0, comet_validator(cli0, pubkey)["address"])
+
+    # a second node with the same key
+    add_node(c, tmp_path / "pq", "double")
+    wait_for_fn("tombstoning", lambda: signing_info().get("tombstoned"), timeout=120)
 
 
 def test_ml_dsa_account(custom_mantra, tmp_path):
@@ -212,16 +261,20 @@ def test_ml_dsa_account(custom_mantra, tmp_path):
     cli.create_account("preview", key_type="ml_dsa_65", dry_run=True)
     assert "preview" not in [k["name"] for k in cli.list_accounts()]
     # JSON-RPC serves the node's keyring as Ethereum accounts
-    addr = bech32_to_eth(key["address"])
+    w3, addr = custom_mantra.w3, bech32_to_eth(key["address"])
+    assert addr in w3.eth.accounts
     for method, params in (
         ("eth_sign", [addr, "0x00"]),
         ("eth_signTypedData", [addr, TYPED_DATA]),
     ):
-        rsp = custom_mantra.w3.provider.make_request(method, params)
+        rsp = w3.provider.make_request(method, params)
         assert "makes no Ethereum signature" in rsp["error"]["message"], rsp
 
     rsp = cli.transfer("community", key["address"], f"{10**18}{DEFAULT_DENOM}")
     assert rsp["code"] == 0, rsp["raw_log"]
+    tx = {"from": addr, "to": bech32_to_eth(community), "value": "0x1"}
+    rsp = w3.provider.make_request("eth_sendTransaction", [tx])
+    assert "wrong size for signature" in rsp["error"]["message"], rsp
     # --gas auto covers the ML-DSA-65 signature, before and after the
     # account's pubkey is stored; with adjustment 1 any key's tx falls about
     # 900 gas short
@@ -237,13 +290,32 @@ def test_ml_dsa_account(custom_mantra, tmp_path):
     estimate = int(send(key["address"], "--dry-run").split()[-1])
     assert estimate >= int(rsp["gas_used"]), (estimate, rsp["gas_used"])
 
-    cli.make_multisig("pqmulti", "pq", "signer2")
-    multi = cli.address("pqmulti")
-    rsp = cli.transfer("community", multi, f"{10**18}{DEFAULT_DENOM}")
+    # signed offline, then broadcast
+    unsigned = json.loads(send("pq", "--generate-only", **auto))
+    rsp = cli.broadcast_tx_json(cli.sign_tx_json(unsigned, "pq"))
     assert rsp["code"] == 0, rsp["raw_log"]
-    unsigned = json.loads(send("pqmulti", "--generate-only", **auto))
-    rsp = multisig_sign_and_broadcast(
-        cli, tmp_path, unsigned, "pqmulti", multi, "pq", "signer2"
+
+    # exported, then imported into another keyring
+    passphrase = b"12345678\n"
+    out = cli.raw("keys", "export", "pq", stdin=passphrase, **cli.get_kwargs())
+    armor = tmp_path / "pq.armor"
+    armor.write_bytes(out[out.index(b"-----BEGIN") :])
+    home = {"home": tmp_path / "imported", "keyring_backend": "test"}
+    cli.raw("keys", "import", "pq", armor, stdin=passphrase, **home)
+    assert (
+        cli.raw("keys", "show", "pq", "-a", **home).strip().decode() == key["address"]
     )
-    rsp = cli.event_query_tx_for(rsp["txhash"])
-    assert rsp["code"] == 0, rsp["raw_log"]
+
+    # multisigs with an eth_secp256k1 member, and of ML-DSA-65 keys only
+    cli.create_account("pq2", key_type="ml_dsa_65")
+    for name, other in (("pqmix", "signer2"), ("pqonly", "pq2")):
+        cli.make_multisig(name, "pq", other)
+        multi = cli.address(name)
+        rsp = cli.transfer("community", multi, f"{10**18}{DEFAULT_DENOM}")
+        assert rsp["code"] == 0, rsp["raw_log"]
+        unsigned = json.loads(send(name, "--generate-only", **auto))
+        rsp = multisig_sign_and_broadcast(
+            cli, tmp_path, unsigned, name, multi, "pq", other
+        )
+        rsp = cli.event_query_tx_for(rsp["txhash"])
+        assert rsp["code"] == 0, rsp["raw_log"]
