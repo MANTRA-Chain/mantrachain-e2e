@@ -10,6 +10,7 @@ from .network import setup_mantra
 from .utils import (
     CHAIN_ID,
     DEFAULT_DENOM,
+    bech32_to_eth,
     eth_to_bech32,
     multisig_sign_and_broadcast,
     update_consensus_params,
@@ -23,6 +24,15 @@ ML_DSA_65_SIG_SIZE = 3309
 # https://github.com/pqdh/pqhd/blob/befdce14cecbb5d485d3239982bfa5b207cdb922/test-vectors/201.json
 PQHD_MNEMONIC = " ".join(["abandon"] * 23 + ["art"])
 PQHD_PUBKEY_SHA256 = "e18897fc498f18b9ceb794f2a7a3b973a15c11875cb1f302defc8ad21b1fe2ca"
+TYPED_DATA = {
+    "types": {
+        "EIP712Domain": [{"name": "name", "type": "string"}],
+        "Msg": [{"name": "text", "type": "string"}],
+    },
+    "primaryType": "Msg",
+    "domain": {"name": "test"},
+    "message": {"text": "hello"},
+}
 
 
 @pytest.fixture(scope="module")
@@ -105,7 +115,7 @@ def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
 
 
 def test_ml_dsa_account(custom_mantra, tmp_path):
-    "An ML-DSA-65 account, derived with PQHD, signs cosmos txs alone and in a multisig."
+    "An ML-DSA-65 account, derived with PQHD, signs cosmos txs but no Ethereum message."
     cli = custom_mantra.cosmos_cli(0)
     community = cli.address("community")
 
@@ -130,6 +140,14 @@ def test_ml_dsa_account(custom_mantra, tmp_path):
     assert key["address"] == eth_to_bech32("0x" + PQHD_PUBKEY_SHA256[:40]), key
     cli.create_account("preview", key_type="ml_dsa_65", dry_run=True)
     assert "preview" not in [k["name"] for k in cli.list_accounts()]
+    # JSON-RPC serves the node's keyring as Ethereum accounts
+    addr = bech32_to_eth(key["address"])
+    for method, params in (
+        ("eth_sign", [addr, "0x00"]),
+        ("eth_signTypedData", [addr, TYPED_DATA]),
+    ):
+        rsp = custom_mantra.w3.provider.make_request(method, params)
+        assert "makes no Ethereum signature" in rsp["error"]["message"], rsp
 
     rsp = cli.transfer("community", key["address"], f"{10**18}{DEFAULT_DENOM}")
     assert rsp["code"] == 0, rsp["raw_log"]
@@ -137,8 +155,8 @@ def test_ml_dsa_account(custom_mantra, tmp_path):
     # account's pubkey is stored; with adjustment 1 any key's tx falls about
     # 900 gas short
     auto = {"gas": "auto", "gas_adjustment": 1.1}
-    for _ in range(2):
-        rsp = json.loads(send("pq", "-y", **auto))
+    for mode in ("direct", "amino-json"):
+        rsp = json.loads(send("pq", "-y", sign_mode=mode, **auto))
         assert rsp["code"] == 0, rsp["raw_log"]
         rsp = cli.event_query_tx_for(rsp["txhash"])
         assert rsp["code"] == 0, rsp["raw_log"]
