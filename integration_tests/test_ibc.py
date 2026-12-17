@@ -3,13 +3,14 @@ import json
 import pytest
 from eth_contract.contract import Contract
 from eth_contract.erc20 import ERC20
-from pystarport.utils import wait_for_fn, wait_for_fn_async
+from pystarport.utils import wait_for_fn, wait_for_fn_async, wait_for_port
 from web3.logs import DISCARD
 
 from .ibc_utils import (
     assert_hermes_transfer,
     assert_ibc_transfer_flow,
     build_ics20_tx,
+    hermes_cmd,
     ibc_denom_hash,
     ibc_timeout_ns,
     prepare_network,
@@ -17,6 +18,7 @@ from .ibc_utils import (
     run_hermes_transfer,
     wait_for_balance_change_async,
 )
+from .test_pqc import allow_ml_dsa, comet_get, rotate_to_ml_dsa
 from .test_sanction import GOV, full_sanctioner, propose, require_sanction
 from .utils import (
     ACCOUNTS,
@@ -508,3 +510,69 @@ def test_sanction_escrow(ibc, tmp_path):
     propose(mantra, tmp_path, "SanctionAddresses", **fields)
     assert escrow in cli.query_blacklist()
     propose(mantra, tmp_path, "UnsanctionAddresses", **fields)
+
+
+def test_ibc_ml_dsa_validators(ibc, tmp_path):
+    """
+    IBC relays both ways while one chain's validators, then both chains', move
+    to ML-DSA-65 consensus keys, and over a channel opened between them after.
+    """
+    cli1, cli2 = ibc.ibc1.cosmos_cli(), ibc.ibc2.cosmos_cli()
+
+    def relay_both_ways(channel="channel-0"):
+        denom, _ = assert_hermes_transfer(
+            ibc.hermes,
+            cli1,
+            "signer1",
+            1000,
+            cli2,
+            cli2.address("signer2"),
+            channel=channel,
+        )
+        assert_hermes_transfer(
+            ibc.hermes,
+            cli2,
+            "signer2",
+            1000,
+            cli1,
+            cli1.address("signer1"),
+            denom=denom,
+            channel=channel,
+        )
+
+    allow_ml_dsa(ibc.ibc1, tmp_path)
+    rotate_to_ml_dsa(ibc.ibc1, 0, tmp_path / "a0")
+    relay_both_ways()  # one validator of three on ML-DSA-65
+    for i in (1, 2):
+        rotate_to_ml_dsa(ibc.ibc1, i, tmp_path / f"a{i}")
+    relay_both_ways()
+
+    allow_ml_dsa(ibc.ibc2, tmp_path)
+    for i in range(len(ibc.ibc2.config["validators"])):
+        rotate_to_ml_dsa(ibc.ibc2, i, tmp_path / f"b{i}")
+    for cli in (cli1, cli2):
+        validators = comet_get(cli, "validators")["validators"]
+        assert all("MlDsa65" in v["pub_key"]["type"] for v in validators), validators
+    relay_both_ways()
+
+    # a new client, connection and channel, made from ML-DSA-65 headers, with
+    # the relayer stopped: it signs with the same keys
+    ibc.ibc1.supervisorctl("stop", "relayer-demo")
+    hermes_cmd(
+        ibc.hermes,
+        "create",
+        "channel",
+        "--a-chain",
+        cli1.chain_id,
+        "--b-chain",
+        cli2.chain_id,
+        "--a-port",
+        "transfer",
+        "--b-port",
+        "transfer",
+        "--new-client-connection",
+        "--yes",
+    )
+    ibc.ibc1.supervisorctl("start", "relayer-demo")
+    wait_for_port(ibc.hermes.port)
+    relay_both_ways("channel-1")

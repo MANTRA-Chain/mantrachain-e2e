@@ -179,6 +179,7 @@ def run_hermes_transfer(
     dst_addr: str,
     denom=DEFAULT_DENOM,
     memo=None,
+    channel="channel-0",
 ):
     # wait for hermes
     state = requests.get(f"http://127.0.0.1:{hermes.port}/state").json()
@@ -194,7 +195,7 @@ def run_hermes_transfer(
         "--src-port",
         "transfer",
         "--src-channel",
-        "channel-0",
+        channel,
         "--amount",
         str(src_amt),
         "--timeout-height-offset",
@@ -220,13 +221,14 @@ def assert_hermes_transfer(
     dst_addr: str,
     denom=DEFAULT_DENOM,
     prefix=ADDRESS_PREFIX,
+    channel="channel-0",
 ) -> tuple[str, str]:
-    escrow_addr = escrow_address("transfer", "channel-0", prefix=prefix)
+    escrow_addr = escrow_address("transfer", channel, prefix=prefix)
     send_ibc_token = denom.startswith("ibc/")
     if send_ibc_token:
         dst_denom = src_cli.ibc_denom(denom).get("base")
     else:
-        path = f"transfer/channel-0/{denom}"
+        path = f"transfer/{channel}/{denom}"
         denom_hash = ibc_denom_hash(path)
         dst_denom = f"ibc/{denom_hash}"
     src_balance_bf = src_cli.balance(src_addr, denom)
@@ -234,7 +236,7 @@ def assert_hermes_transfer(
     # baseline first, a fast relay can land before the send returns
     dst_balance_bf = dst_cli.balance(dst_addr, dst_denom)
     run_hermes_transfer(
-        hermes, src_cli, src_addr, src_amt, dst_cli, dst_addr, denom=denom
+        hermes, src_cli, src_addr, src_amt, dst_cli, dst_addr, denom, channel=channel
     )
     fee = 0
     if not send_ibc_token and should_deduct_fee(hermes, src_cli.chain_id, denom):

@@ -2,7 +2,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/release-25.11";
     hermes-src = {
-      url = "github:mmsqe/ibc-rs/ae80ab348952840696e6c9a0c7096d2de11ea579";
+      url = "github:mmsqe/ibc-rs/b00f1e3d5b3298f5cfc72bc4c8e19f49d3b04150";
       flake = false;
     };
   };

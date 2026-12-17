@@ -1697,7 +1697,7 @@ source = { git = "https://github.com/mmsqe/pyrevm.git?rev=master#5896f929d03721a
 [[package]]
 name = "pystarport"
 version = "0.2.5"
-source = { git = "https://github.com/MANTRA-Chain/pystarport.git?rev=main#8135c8b182a790c1f5626f9b1949066e2f49f0fa" }
+source = { git = "https://github.com/MANTRA-Chain/pystarport.git?rev=main#ef88b6696219ccb30194075872ef1a0662da2587" }
 dependencies = [
     { name = "bech32" },
     { name = "docker" },

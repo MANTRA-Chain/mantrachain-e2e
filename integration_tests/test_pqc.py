@@ -3,14 +3,22 @@ import json
 
 import pytest
 import requests
-from pystarport import ports
-from pystarport.utils import wait_for_block, wait_for_new_blocks, wait_for_port
+from pystarport import cluster, ports
+from pystarport.utils import (
+    wait_for_block,
+    wait_for_fn,
+    wait_for_new_blocks,
+    wait_for_port,
+)
 
 from .network import setup_mantra
 from .utils import (
     CHAIN_ID,
+    CMD,
     DEFAULT_DENOM,
+    DEFAULT_GAS_PRICE,
     bech32_to_eth,
+    edit_app_cfg,
     eth_to_bech32,
     multisig_sign_and_broadcast,
     update_consensus_params,
@@ -59,6 +67,51 @@ def event_attrs(rsp, typ):
     return {a["key"]: a["value"] for a in event["attributes"]}
 
 
+def use_consensus_key(chain, i, home):
+    "Restart validator i with the consensus key under home."
+    node = f"{chain.config['chain_id']}-node{i}"
+    chain.supervisorctl("stop", node)
+    key = "config/priv_validator_key.json"
+    (chain.node_home(i) / key).write_text((home / key).read_text())
+    chain.supervisorctl("start", node)
+    wait_for_port(ports.rpc_port(chain.base_port(i)))
+
+
+def allow_ml_dsa(chain, tmp_path):
+    "Pass a proposal adding ML-DSA-65 to the validator key types, if missing."
+    p = chain.cosmos_cli().get_params("consensus")
+    if "ml_dsa_65" not in p["validator"]["pub_key_types"]:
+        p["validator"]["pub_key_types"].append("ml_dsa_65")
+        update_consensus_params(chain, tmp_path, p)
+
+
+def rotate_to_ml_dsa(chain, i, home):
+    "Rotate validator i to a new ML-DSA-65 consensus key under home."
+    cli, cli0 = chain.cosmos_cli(i), chain.cosmos_cli()
+    rsp = rotate(cli, new_ml_dsa_key(cli, home))
+    assert rsp["code"] == 0, rsp["raw_log"]
+    # the new key signs from apply_height on, which the rest of three equal
+    # validators can't reach alone
+    apply = int(event_attrs(rsp, "rotate_cons_pubkey")["apply_height"])
+    wait_for_block(cli0, apply - 1)
+    use_consensus_key(chain, i, home)
+    wait_for_new_blocks(cli0, 1)
+
+
+def assert_signs_with_ml_dsa(cli, address):
+    "Wait for a commit with the validator's precommit, an ML-DSA-65 signature."
+    # a node that just (re)started catches up first; until its precommits count
+    # again, a commit lists it as absent, without its address
+    for _ in range(20):
+        height = wait_for_new_blocks(cli, 1)
+        commit = comet_get(cli, "commit", height=height)["signed_header"]["commit"]
+        sig = {s["validator_address"]: s for s in commit["signatures"]}.get(address)
+        if sig and sig["block_id_flag"] == 2:  # committed
+            assert len(base64.b64decode(sig["signature"])) == ML_DSA_65_SIG_SIZE
+            return
+    raise AssertionError(f"{address} signed no commit with ML-DSA-65")
+
+
 def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
     "A validator moves its consensus key from ed25519 to ML-DSA-65 and keeps signing."
     c = custom_mantra
@@ -70,10 +123,8 @@ def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
     # governance allows ML-DSA-65, as on a live chain
     rsp = rotate(cli, pubkey)
     assert "validator pubkey type is not supported" in rsp["raw_log"], rsp
-    p = cli.get_params("consensus")
-    p["validator"]["pub_key_types"].append("ml_dsa_65")
-    update_consensus_params(c, tmp_path, p)
-    assert cli.get_params("consensus")["validator"] == p["validator"]
+    allow_ml_dsa(c, tmp_path)
+    assert "ml_dsa_65" in cli.get_params("consensus")["validator"]["pub_key_types"]
 
     rsp = rotate(cli, pubkey)
     assert rsp["code"] == 0, rsp["raw_log"]
@@ -92,26 +143,46 @@ def test_rotate_to_ml_dsa(custom_mantra, tmp_path):
     assert "MlDsa65" in comet["pub_key"]["type"], comet
 
     # the node signs with the new key once it restarts with it
-    node = f"{CHAIN_ID}-node{ROTATED}"
-    c.supervisorctl("stop", node)
-    key = "config/priv_validator_key.json"
-    (c.node_home(ROTATED) / key).write_text((tmp_path / "pq" / key).read_text())
-    c.supervisorctl("start", node)
-    wait_for_port(ports.rpc_port(c.base_port(ROTATED)))
+    use_consensus_key(c, ROTATED, tmp_path / "pq")
 
-    # the restarted node catches up, then its precommits count again; until
-    # then a commit lists it as absent, without its address
-    cli0 = c.cosmos_cli(0)
-    for _ in range(20):
-        height = wait_for_new_blocks(cli0, 1)
-        commit = comet_get(cli0, "commit", height=height)["signed_header"]["commit"]
-        sigs = {s["validator_address"]: s for s in commit["signatures"]}
-        sig = sigs.get(comet["address"])
-        if sig and sig["block_id_flag"] == 2:  # committed
-            break
-    else:
-        raise AssertionError(f"{comet['address']} signed no commit with ML-DSA-65")
-    assert len(base64.b64decode(sig["signature"])) == ML_DSA_65_SIG_SIZE
+    assert_signs_with_ml_dsa(c.cosmos_cli(0), comet["address"])
+
+
+def test_join_ml_dsa_validator(custom_mantra, tmp_path):
+    "A new validator joins with an ML-DSA-65 consensus key and signs blocks."
+    c, cli0 = custom_mantra, custom_mantra.cosmos_cli()
+    allow_ml_dsa(c, tmp_path)
+    clustercli = cluster.ClusterCLI(c.base_dir.parent, cmd=CMD, chain_id=CHAIN_ID)
+    i = clustercli.create_node(moniker="ml-dsa")
+    cli = clustercli.cosmos_cli(i)
+    pubkey = new_ml_dsa_key(cli, tmp_path / "pq")
+    key = "config/priv_validator_key.json"
+    (clustercli.home(i) / key).write_text((tmp_path / "pq" / key).read_text())
+    staked = 10**19
+    rsp = cli0.transfer(
+        "community", cli.address("validator"), f"{2 * staked}{DEFAULT_DENOM}"
+    )
+    assert rsp["code"] == 0, rsp["raw_log"]
+    edit_app_cfg(clustercli, i)
+    clustercli.supervisor.startProcess(f"{CHAIN_ID}-node{i}")
+    wait_for_block(cli, cli0.block_height() + 1)
+
+    rsp = cli.create_validator(
+        f"{staked}{DEFAULT_DENOM}",
+        {"moniker": "ml-dsa", "pubkey": pubkey},
+        gas_prices=DEFAULT_GAS_PRICE,
+        gas=600_000,
+    )
+    assert rsp["code"] == 0, rsp["raw_log"]
+
+    def joined():
+        validators = comet_get(cli0, "validators")["validators"]
+        return next(
+            (v for v in validators if v["pub_key"]["value"] == pubkey["key"]), None
+        )
+
+    comet = wait_for_fn("the ML-DSA-65 validator in CometBFT's set", joined)
+    assert_signs_with_ml_dsa(cli0, comet["address"])
 
 
 def test_ml_dsa_account(custom_mantra, tmp_path):
