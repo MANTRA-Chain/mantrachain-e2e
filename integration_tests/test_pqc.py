@@ -52,8 +52,7 @@ TYPED_DATA = {
     "domain": {"name": "test"},
     "message": {"text": "hello"},
 }
-# with adjustment 1, --gas auto falls about 900 gas short for any key
-AUTO_GAS = {"gas": "auto", "gas_adjustment": 1.1}
+AUTO_GAS = {"gas": "auto"}
 COMMUNITY = eth_to_bech32(ADDRS["community"])
 
 
