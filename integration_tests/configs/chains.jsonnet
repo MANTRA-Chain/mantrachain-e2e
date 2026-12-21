@@ -31,6 +31,7 @@
         min_gas_price: '0',
       },
     },
+    staking: {},  // sdk v0.54 has no key rotation fee
   },
   mantrachaind: {
     'account-prefix': 'mantra',
@@ -73,48 +74,10 @@
         min_gas_price: '40000000000',
       },
     },
-  },
-  nvnmchaind: {
-    'account-prefix': 'nvnm',
-    evm_denom: 'ibc/63C02A419B6F71F81AB7350335AB55D8A491D6926DFA91D1C8E226E1CABD419E',
-    cmd: 'nvnmchaind',
-    chain_id: 'nvnm_58886-1',
-    evm_chain_id: 58886,
-    bank: {
-      denom_metadata: [{
-        description: 'The wrapped version of MantraUSD, which is the ERC20 token bridged from the provider chain and used as the gas token on the consumer chain.',
-        denom_units: [
-          {
-            denom: 'ibc/63C02A419B6F71F81AB7350335AB55D8A491D6926DFA91D1C8E226E1CABD419E',
-            exponent: 0,
-          },
-          {
-            denom: 'wmantrausd',
-            exponent: 18,
-          },
-        ],
-        base: 'ibc/63C02A419B6F71F81AB7350335AB55D8A491D6926DFA91D1C8E226E1CABD419E',
-        display: 'wmantrausd',
-        name: 'transfer/channel-1/wmantraUSD IBC token',
-        symbol: 'wmantraUSD',
-      }],
-    },
-    evm: {
+    staking: {
       params: {
-        active_static_precompiles: [
-          '0x0000000000000000000000000000000000000A00',
-        ],
-      },
-    },
-    anchoring: {
-      params: {
-        admin: 'nvnm1nk2e2mhmz6qe8s44htqyxvdm48cey82dyntvry',  // reserve
-      },
-    },
-    feemarket: {
-      params: {
-        base_fee: '87600000000',
-        min_gas_price: '87600000000',
+        // sdk v0.55 wants it in the bond denom; its default is "stake"
+        key_rotation_fee: { denom: 'amantra', amount: '1000000' },
       },
     },
   },
@@ -128,5 +91,6 @@
     bank: {},
     evm: {},
     feemarket: {},
+    staking: {},
   },
 }

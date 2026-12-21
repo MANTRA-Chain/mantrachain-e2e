@@ -3,17 +3,17 @@
     "hermes-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1762481677,
-        "narHash": "sha256-0hO3gQdzSUOLxHgmAc36a9ikHk/Dc6Yq89bhhToNKuE=",
+        "lastModified": 1797488779,
+        "narHash": "sha256-YaQR5FrzC5jt4MoMj2F3KuA67ydO5wC7cnp19sm2ntg=",
         "owner": "mmsqe",
         "repo": "ibc-rs",
-        "rev": "ae80ab348952840696e6c9a0c7096d2de11ea579",
+        "rev": "b00f1e3d5b3298f5cfc72bc4c8e19f49d3b04150",
         "type": "github"
       },
       "original": {
         "owner": "mmsqe",
         "repo": "ibc-rs",
-        "rev": "ae80ab348952840696e6c9a0c7096d2de11ea579",
+        "rev": "b00f1e3d5b3298f5cfc72bc4c8e19f49d3b04150",
         "type": "github"
       }
     },

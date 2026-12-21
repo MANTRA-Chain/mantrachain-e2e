@@ -2,7 +2,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/release-25.11";
     hermes-src = {
-      url = "github:mmsqe/ibc-rs/ae80ab348952840696e6c9a0c7096d2de11ea579";
+      url = "github:mmsqe/ibc-rs/b00f1e3d5b3298f5cfc72bc4c8e19f49d3b04150";
       flake = false;
     };
   };
@@ -11,6 +11,16 @@
     let
       overlays =
         [
+          # mantrachain's go.mod wants go >= 1.26.12; this nixpkgs has 1.26.0
+          (_: pkgs: {
+            go_1_26 = pkgs.go_1_26.overrideAttrs (_: rec {
+              version = "1.26.12";
+              src = pkgs.fetchurl {
+                url = "https://go.dev/dl/go${version}.src.tar.gz";
+                hash = "sha256-e6hJwtfQxIXHm+RGcKNpMQbmwWrbNz2NUPkvW9EAPAE=";
+              };
+            });
+          })
           (_: pkgs: {
             go-ethereum = pkgs.callPackage ./nix/go-ethereum.nix { };
             solc_0_8_28 = pkgs.callPackage ./nix/solc.nix { };

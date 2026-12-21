@@ -15,6 +15,8 @@ local constant = import 'constant.jsonnet';
   event_source: {
     batch_delay: '50ms',
   },
+  // hermes infers the RPC dialect only up to CometBFT v0.38
+  compat_mode: '0.38',
   extension_options: [{
     type: 'cosmos_evm_dynamic_fee_v1',
     value: '10000000000000000',

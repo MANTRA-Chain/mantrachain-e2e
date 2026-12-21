@@ -12,6 +12,8 @@ local coin_type = config['mantra-canary-net-1'].validators[0]['coin-type'];
 config {
   'mantra-canary-net-1'+: {
     config+: {
+      // the genesis binary predates 'app', see ensure_comet_mempool_app
+      mempool+: { type: 'flood' },
       consensus+: {
         timeout_commit: '500ms',
       },
@@ -38,6 +40,8 @@ config {
             max_deposit_period: '6s',
           },
         },
+        // the genesis binary predates the field; the v8.11.0 migration adds it
+        staking+: { params+: { key_rotation_fee:: super.key_rotation_fee } },
         // the v8.4.0 upgrade handler blacklisted it; starting past it, it has
         // to come from genesis, for the sanction v2 migration in v8.10.0-pre.1
         sanction+: {
