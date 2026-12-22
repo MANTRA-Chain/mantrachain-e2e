@@ -25,13 +25,6 @@ def eip7623_floor(data: bytes) -> int:
     return 21000 + 10 * (zeros + 4 * (len(data) - zeros))
 
 
-# drop once mantrachaind picks up evm#1186
-evmd_only = pytest.mark.skipif(
-    "config.getoption('chain_config') != 'evmd'",
-    reason="evm#1186 is not in mantrachaind yet",
-)
-
-
 BURN_GAS_CONTRACT = None
 
 
@@ -80,7 +73,6 @@ class TestEIP7623:
                 mantra.async_w3, ADDRS["signer1"], self.DATA, self.FLOOR - 1
             )
 
-    @evmd_only
     async def test_floor_binds_after_refund(self, mantra):
         """23048 intrinsic + ~5000 SSTORE > 26120 floor until the 4800 clear refund"""
         w3 = mantra.async_w3
@@ -89,10 +81,9 @@ class TestEIP7623:
         receipt = await self._send(w3, contract.address, data, self.GAS)
         assert receipt.gasUsed == eip7623_floor(data), receipt.gasUsed
 
-    @evmd_only
     async def test_floor_binds_on_precompile_call(self, mantra):
-        """23560 intrinsic + 3450 P-256 verify < 27400 floor, with no refund"""
-        data = b"\x01" * 160
+        """26120 intrinsic + 6900 P-256 verify < 33800 floor, with no refund"""
+        data = b"\x01" * 320
         receipt = await self._send(mantra.async_w3, PRECOMPILE_P256, data, self.GAS)
         assert receipt.gasUsed == eip7623_floor(data), receipt.gasUsed
 

@@ -41,7 +41,6 @@ def test_distribution(mantra, connect_mantra, tmp_path):
     assert cli.distribution_community_pool() > community_bf
 
 
-@pytest.mark.skip(reason="https://github.com/cosmos/cosmos-sdk/pull/25485")
 def test_commission(mantra):
     cli = mantra.cosmos_cli()
     name = "validator"
