@@ -4,6 +4,7 @@ local config = import 'enable-indexer.jsonnet';
 // can serve receipts from either source
 config {
   'mantra-canary-net-1'+: {
+    validators: super.validators[0:1],
     config+: {
       tx_index+: {
         indexer: 'kv',

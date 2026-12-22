@@ -11,7 +11,7 @@ def custom_mantra(request, tmp_path_factory):
 
 
 def test_max_supply(custom_mantra, tmp_path):
-    cli = custom_mantra.cosmos_cli(i=2)
+    cli = custom_mantra.cosmos_cli()
     supply_bf = int(cli.total_supply_of().get("amount"))
     p = cli.get_params("mint")
     max_supply = int(supply_bf * 1.05)

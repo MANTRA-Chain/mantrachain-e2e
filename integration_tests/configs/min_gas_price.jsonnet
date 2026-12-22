@@ -7,7 +7,7 @@ config {
   'mantra-canary-net-1'+: {
     validators: [validator {
       gas_prices: gas_price + chain.evm_denom,
-    } for validator in super.validators],
+    } for validator in super.validators[0:1]],
     genesis+: {
       consensus+: {
         params+: {

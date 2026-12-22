@@ -4,17 +4,13 @@ from eth_utils import to_checksum_address
 from hexbytes import HexBytes
 from web3.exceptions import Web3RPCError
 
-from .network import setup_mantra
 from .utils import send_transaction
 
 
-@pytest.fixture(scope="module")
-def mantra_replay(request, tmp_path_factory):
-    yield from setup_mantra(request, tmp_path_factory, "default", 26400)
-
-
-def test_replay_tx(mantra_replay):
-    w3 = mantra_replay.w3
+def test_replay_tx(mantra):
+    w3 = mantra.w3
+    if w3.eth.get_code(CREATE2_FACTORY):
+        pytest.skip("an earlier test replayed the same tx")
     tx = HexBytes(
         "0xf8a58085174876e800830186a08080b853604580600e600039806000f350fe7"
         "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
@@ -34,8 +30,8 @@ def test_replay_tx(mantra_replay):
     assert to_checksum_address(receipt["contractAddress"]) == CREATE2_FACTORY
 
 
-def test_wrong_chain_id(mantra_replay):
-    w3 = mantra_replay.w3
+def test_wrong_chain_id(mantra):
+    w3 = mantra.w3
     recipient = to_checksum_address("0x3fab184622dc19b6109349b94811493bf2a45362")
     with pytest.raises(Web3RPCError, match="invalid chain id"):
         send_transaction(

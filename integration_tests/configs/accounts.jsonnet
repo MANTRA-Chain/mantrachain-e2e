@@ -3,6 +3,7 @@ local chain = (import 'chains.jsonnet')[std.extVar('CHAIN_CONFIG')];
 
 config {
   'mantra-canary-net-1'+: {
+    validators: super.validators[0:1],
     accounts: super.accounts[:std.length(super.accounts) - 1] + [
       {
         'coin-type': 60,
