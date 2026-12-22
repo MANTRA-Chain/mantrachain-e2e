@@ -43,6 +43,7 @@ from .utils import (
     module_address,
     send_grant_spend_limit,
     store_query,
+    submit_gov_proposal,
     update_consumer_chain,
     update_node_cmd,
     verify_contract_info,
@@ -181,6 +182,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     # v8.10.0-pre.1 migrates x/sanction to v2 and removes the ICA module, as
     # v8.9.0-pre.4 did on mainnet and Dukong
     verify_ica_present(cli)
+    verify_next_cli(c, tmp_path, "v8.10.0-pre.1")
 
     # upgrade inside withdraw-rewards flow, cb freezes node2 at its
     # pre-upgrade state as the grpc-only archive node used later
@@ -432,6 +434,20 @@ def verify_ica_removed(cli, tmp_path):
     rsp = cli.submit_gov_proposal(proposal, from_="community", gas=300_000)
     assert rsp["code"] != 0, f"ICA proposal was accepted: {rsp}"
     assert "proposal message not recognized by router" in rsp["raw_log"], rsp
+
+
+def verify_next_cli(c, tmp_path, plan):
+    "The next binary's CLI lists a staking params proposal stored before its upgrade."
+    msg = {
+        "@type": "/cosmos.staking.v1beta1.MsgUpdateParams",
+        "authority": module_address("gov"),
+        "params": c.cosmos_cli().get_params("staking"),
+    }
+    submit_gov_proposal(c, tmp_path, [msg], gas=300_000)
+    binary = c.node_home() / f"cosmovisor/upgrades/{plan}/bin/mantrachaind"
+    listed = Mantra(c.base_dir, binary).cosmos_cli().query_proposals()[-1]
+    # the next binary may add params
+    assert msg["params"].items() <= listed["messages"][0]["value"]["params"].items()
 
 
 def verify_removed_modules(cli):
