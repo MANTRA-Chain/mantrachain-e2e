@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 import requests
 from eth_account import Account
-from pystarport.utils import wait_for_fn, wait_for_new_blocks
+from pystarport.utils import w3_wait_for_new_blocks, wait_for_fn, wait_for_new_blocks
 from web3 import Web3
 
 from .network import setup_mantra
@@ -144,8 +144,16 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
     p = cli.get_params("consensus")
     assert int(p["block"]["max_bytes"]) == max_bytes
     sender = ADDRS["community"]
+    # read once: it fails on a block whose txs comet has not indexed yet
+    gas_price = w3.eth.gas_price
+
+    def next_height():
+        "The app's height: comet reports a block before the app commits it."
+        w3_wait_for_new_blocks(w3, 1, sleep=0.1)
+        return w3.eth.get_block_number()
+
+    height = next_height()  # a fresh block, the next proposal is a block time away
     orig_nonce = w3.eth.get_transaction_count(sender)
-    height = w3.eth.get_block_number()
     local_nonce = orig_nonce
     tx_bytes = max_bytes // 2 + 1  # can only include one tx at a time
 
@@ -154,6 +162,7 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
             "to": ADDRS["signer1"],
             "value": 1,
             "gas": 4121000,
+            "gasPrice": gas_price,
             "data": "0x" + "00" * tx_bytes,
             "nonce": nonce,
         }
@@ -166,7 +175,7 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
         print(f"txhash: {txhash.hex()}")
         local_nonce += 1
 
-    new_height = wait_for_new_blocks(cli, 1, sleep=0.1)
+    new_height = next_height()
     assert orig_nonce + (new_height - height) == w3.eth.get_transaction_count(sender)
     assert orig_nonce + 3 == local_nonce
 
@@ -176,7 +185,7 @@ def test_mempool_nonce(mantra_mempool, tmp_path):
         print(f"txhash: {txhash.hex()}")
         local_nonce += 1
 
-        new_height = wait_for_new_blocks(cli, 1, sleep=0.1)
+        new_height = next_height()
         assert orig_nonce + (new_height - height) == w3.eth.get_transaction_count(
             sender
         )

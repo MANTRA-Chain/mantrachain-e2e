@@ -41,8 +41,8 @@ def pytest_collection_modifyitems(items, config):
         if asyncio_only and "slow" in item.keywords and "asyncio" in item.keywords:
             item.add_marker(skip_slow_in_asyncio)
 
-        # add "unmarked" marker to tests that have no markers
-        if not any(item.iter_markers()):
+        # add "unmarked" marker to tests in no other group
+        if not any(m in item.keywords for m in ("asyncio", "slow", "ccv", "connect")):
             item.add_marker("unmarked")
 
         # skip connect-marked tests unless explicitly requested
