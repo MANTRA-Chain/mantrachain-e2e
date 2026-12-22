@@ -20,8 +20,6 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 1
-      - name: Free Disk Space
-        uses: ./.github/actions/free-disk-space
       - name: Skip marker (commit message)
         run: |
           msg="$(git log -1 --pretty=%B)"
@@ -44,9 +42,6 @@ jobs:
             exit 0
           fi
           echo "run_tests=true" >> "$GITHUB_OUTPUT"
-      - name: Free disk space
-        if: steps.set-run-tests.outputs.run_tests == 'true'
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc "/usr/local/share/boost" "$AGENT_TOOLSDIRECTORY" || true
       - name: Install Nix
         if: steps.set-run-tests.outputs.run_tests == 'true'
         uses: cachix/install-nix-action@ba0dd844c9180cbf77aa72a116d6fbc515d0e87b
@@ -82,8 +77,6 @@ jobs:
         with:
           submodules: recursive
           fetch-depth: 1
-      - name: Free Disk Space
-        uses: ./.github/actions/free-disk-space
       - name: Install Nix
         uses: cachix/install-nix-action@ba0dd844c9180cbf77aa72a116d6fbc515d0e87b
         with:
@@ -98,6 +91,11 @@ jobs:
         with:
           name: mantrachain-e2e
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+      - name: Cache uv
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('integration_tests/uv.lock', 'flake.lock') }}
       - name: Run test group via Makefile
         env:
           TESTS_TO_RUN: ${{ matrix.group }}
