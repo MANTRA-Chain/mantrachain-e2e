@@ -21,7 +21,6 @@ let
     exec "$REAL_MANTRACHAIND" "$@"
   '';
   releases = {
-    "v8.7.0-pre.1" = pkgs.callPackage ../../nix/v8.7.0/default.nix { };
     "v8.8.0" = pkgs.callPackage ../../nix/v8.8.0/default.nix { };
     "v8.10.0-pre.1" = if useLiteMode then localMantrachaindWrapper else pkgs.mantrachaind;
   };

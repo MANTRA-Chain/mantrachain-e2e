@@ -60,9 +60,7 @@ V8_4_EXPLOITER = "mantra13n9sk3p8x7tpq9adgxvzv9q0qev953mld0hwva"
 @pytest.fixture(scope="module")
 def custom_mantra(request, tmp_path_factory):
     chain = request.config.getoption("chain_config")
-    yield from setup_mantra_upgrade(
-        tmp_path_factory, chain, 27010, genesis="v8.7.0-pre.1"
-    )
+    yield from setup_mantra_upgrade(tmp_path_factory, chain, 27010, genesis="v8.8.0")
 
 
 async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
@@ -146,8 +144,7 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     # historical anchor for pre-v8 contract/erc20 state
     hist_height = cli.block_height()
 
-    # the genesis binary already stores the ibc2 port at the new field, which
-    # v8.8.0's ContractInfo migration has to leave alone
+    # wasm contracts, checked again after the upgrade
     _, legacy_contracts = instantiate_contract_pair(cli)
     verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
 
@@ -181,15 +178,19 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     coin = f"{periodic_amt}{DEFAULT_DENOM}"
     periodic_addr = create_periodic_vesting_acct(cli, tmp_path, coin, from_=community)
 
-    # first upgrade, triggered inside withdraw-rewards flow, cb freezes node2 at
-    # its pre-upgrade state as the grpc-only archive node used later
+    # v8.10.0-pre.1 migrates x/sanction to v2 and removes the ICA module, as
+    # v8.9.0-pre.4 did on mainnet and Dukong
+    verify_ica_present(cli)
+
+    # upgrade inside withdraw-rewards flow, cb freezes node2 at its
+    # pre-upgrade state as the grpc-only archive node used later
     def cb(cli):
         wait_for_new_blocks(cli, 2)
         stop_height = cli.block_height()
         c.supervisorctl("stop", f"{CHAIN_ID}-node2")
         update_node_cmd(c.base_dir, grpc_cmd, 2, grpc_only=True)
         target_height = stop_height + WAIT_HEIGHT
-        cli = do_upgrade(c, "v8.8.0", target_height)
+        cli = do_upgrade(c, "v8.10.0-pre.1", target_height)
         return cli, target_height
 
     # validator self-delegation needs more than the cli's 200k default
@@ -266,11 +267,6 @@ async def test_cosmovisor_upgrade(custom_mantra: Mantra, tmp_path):
     verify_removed_modules(cli)
     verify_provider(cli)
     verify_contract_pair(cli, legacy_contracts, FIELD_IBC2_PORT_ID)
-
-    # v8.10.0-pre.1 migrates x/sanction to v2 and removes the ICA module, as
-    # v8.9.0-pre.4 did on mainnet and Dukong
-    verify_ica_present(cli)
-    cli = do_upgrade(c, "v8.10.0-pre.1", cli.block_height() + WAIT_HEIGHT)
     blacklist = cli.query_blacklist()
     assert V8_4_EXPLOITER in blacklist, f"blacklist fail in v8.10.0-pre.1: {blacklist}"
     verify_ica_removed(cli, tmp_path)
